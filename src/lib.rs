@@ -7,6 +7,13 @@ pub const RUSTC: &str = env!("MACCANVAS_RUSTC");
 pub const AUTHOR: &str = "@false00";
 pub const AUTHOR_GITHUB: &str = "https://github.com/false00";
 pub const REPOSITORY: &str = "https://github.com/false00/maccanvas";
+/// The GitHub repository ("owner/name") this build updates from and downloads
+/// its audio component from. Release builds of a fork set
+/// `MACCANVAS_RELEASE_REPOSITORY` so the in-app updater stays on that fork.
+pub const RELEASE_REPOSITORY: &str = match option_env!("MACCANVAS_RELEASE_REPOSITORY") {
+    Some(repository) => repository,
+    None => "false00/maccanvas",
+};
 
 pub mod apple_hps;
 pub mod audio;
