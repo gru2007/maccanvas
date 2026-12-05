@@ -24,7 +24,13 @@ use crate::{
     telemetry::Metered,
 };
 
-use super::{crypto::Records, cursor, file_transfer, offers, pasteboard};
+use super::{
+    crypto::Records,
+    cursor,
+    display::{self, HevcDisplay},
+    file_transfer, offers, pasteboard,
+    session_select::{self, Prompt, SessionChoice},
+};
 
 const ENCODINGS: [i32; 13] = [
     1010, 1011, 1002, 6, 16, 1104, 1100, -223, 1101, 1105, 1107, 1109, 1110,
@@ -169,6 +175,144 @@ pub(super) enum Notice {
     Unsupported(i32),
 }
 
+/// Choices made before the encrypted control channel starts.
+pub(super) struct Prelude<'a> {
+    pub credentials: &'a Credentials,
+    pub session: SessionChoice,
+    pub display: HevcDisplay,
+    pub retina: bool,
+    /// This PC's monitor, for virtual displays that match it.
+    pub monitor: Option<Extent>,
+}
+
+impl Prelude<'_> {
+    /// The virtual display to request, if any. A separate login session has
+    /// no physical display of its own, so it always gets a virtual one.
+    fn virtual_display(&self, own_session: bool) -> Option<Extent> {
+        let display = if own_session && self.display == HevcDisplay::Physical {
+            HevcDisplay::MatchMonitor
+        } else {
+            self.display
+        };
+        display.pixels(self.monitor)
+    }
+}
+
+/// What happened before encryption started.
+pub(super) struct Started {
+    pub info: ServerInfo,
+    /// The session choice made at the Mac's prompt, if it asked.
+    pub selected: Option<(SessionChoice, String)>,
+    /// The virtual display requested from the Mac (backing pixels).
+    pub virtual_display: Option<Extent>,
+}
+
+/// How long to wait for the Mac's session prompt after ServerInit. The Mac
+/// writes it immediately after ServerInit (observed within 10 ms), so this
+/// only delays connections where no prompt follows.
+const PROMPT_WAIT: Duration = Duration::from_millis(600);
+/// How long the Mac may take to start encrypted control after the prelude.
+const ENCRYPTION_WAIT: Duration = Duration::from_secs(60);
+/// The signed-in user has this long to answer a screen-sharing request.
+const SHARE_ANSWER_WAIT: Duration = Duration::from_secs(90);
+
+fn session_prompt(stream: &mut Metered<TcpStream>) -> Result<Option<Prompt>> {
+    let previous = stream.inner.read_timeout()?;
+    stream.inner.set_read_timeout(Some(PROMPT_WAIT))?;
+    let mut peeked = [0; session_select::PROMPT_SIZE];
+    let deadline = Instant::now() + PROMPT_WAIT;
+    let mut available = 0;
+    let result = loop {
+        match stream.inner.peek(&mut peeked) {
+            Ok(0) => break Ok(()),
+            Ok(count) => {
+                available = count;
+                if count >= 4 && peeked[..4] != session_select::MAGIC {
+                    break Ok(());
+                }
+                if count == peeked.len() || Instant::now() >= deadline {
+                    break Ok(());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break Ok(());
+            }
+            Err(error) => break Err(error),
+        }
+    };
+    stream.inner.set_read_timeout(previous)?;
+    result?;
+    if available < 4 || peeked[..4] != session_select::MAGIC {
+        return Ok(None);
+    }
+    let mut prompt = [0; session_select::PROMPT_SIZE];
+    stream.read_exact(&mut prompt)?;
+    Prompt::parse(&prompt)
+        .map(Some)
+        .ok_or_else(|| failed("invalid session prompt"))
+}
+
+fn choose_session(
+    stream: &mut Metered<TcpStream>,
+    prompt: &Prompt,
+    prelude: &Prelude<'_>,
+    key: &[u8; 16],
+) -> Result<SessionChoice> {
+    let choice = prompt.select(prelude.session)?;
+    let reply = session_select::reply(
+        choice,
+        prompt,
+        prelude.credentials.username(),
+        prelude.credentials.password(),
+        key,
+    )?;
+    stream.write_all(&reply)?;
+    stream.flush()?;
+    drop(reply);
+    let previous = stream.inner.read_timeout()?;
+    if choice == SessionChoice::ShareScreen {
+        stream.inner.set_read_timeout(Some(SHARE_ANSWER_WAIT))?;
+    }
+    let answer = (|| -> Result<()> {
+        let length = usize::from(word(stream)?);
+        read_bytes(stream, length, session_select::MAXIMUM_ACK)?;
+        Ok(())
+    })();
+    stream.inner.set_read_timeout(previous)?;
+    match answer {
+        Ok(()) => Ok(choice),
+        Err(Error::Io(error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) && choice == SessionChoice::ShareScreen =>
+        {
+            Err(Error::Authentication(format!(
+                "{} did not answer the screen sharing request on the Mac",
+                prompt.console_user
+            )))
+        }
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+            Err(Error::Authentication(match choice {
+                SessionChoice::ShareScreen => format!(
+                    "{} declined the screen sharing request on the Mac",
+                    prompt.console_user
+                ),
+                SessionChoice::OwnSession => {
+                    "The Mac refused to open a separate session for this account".into()
+                }
+            }))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) struct Channel {
     stream: Metered<TcpStream>,
     cipher: Records,
@@ -188,7 +332,11 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    pub fn bootstrap(mut stream: Metered<TcpStream>, key: &[u8; 16]) -> Result<(Self, ServerInfo)> {
+    pub fn bootstrap(
+        mut stream: Metered<TcpStream>,
+        key: &[u8; 16],
+        prelude: Prelude<'_>,
+    ) -> Result<(Self, Started)> {
         stream.write_all(&[0xc1])?;
         stream.flush()?;
         let width = word(&mut stream)?;
@@ -203,14 +351,33 @@ impl Channel {
         let name_field = read_bytes(&mut stream, name_size, 1_048_576)?;
         let file_capabilities = file_transfer::Capabilities::parse(&name_field);
         let name = crate::protocol::desktop_name(&name_field, true)?;
+        // Another account using the Mac's screen makes screensharingd ask
+        // which session to open before it reads anything else.
+        let selected = match session_prompt(&mut stream)? {
+            Some(prompt) => {
+                let choice = choose_session(&mut stream, &prompt, &prelude, key)?;
+                Some((choice, prompt.console_user))
+            }
+            None => None,
+        };
         stream.write_all(&viewer_info())?;
         stream.write_all(&[0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1])?;
         stream.flush()?;
         thread::sleep(Duration::from_millis(100));
+        let own_session = matches!(selected, Some((SessionChoice::OwnSession, _)));
+        let virtual_display = prelude.virtual_display(own_session);
+        if let Some(pixels) = virtual_display {
+            stream.write_all(&display::configuration(pixels, prelude.retina, false)?)?;
+        }
         stream.write_all(&set_encodings())?;
         stream.flush()?;
         let mut cipher = None;
-        for _ in 0..32 {
+        // Opening a separate session can take a while (macOS logs the account
+        // in first); meanwhile the Mac sends 0x14 status messages every ~2 s.
+        let deadline = Instant::now() + ENCRYPTION_WAIT;
+        let mut messages = 0;
+        while Instant::now() < deadline && messages < 256 {
+            messages += 1;
             let mut first = [0];
             stream.read_exact(&mut first)?;
             match first[0] {
@@ -234,12 +401,20 @@ impl Channel {
                                 let rekey = Zeroizing::new(read_bytes(&mut stream, 36, 36)?);
                                 cipher = Some(Records::new(key, &rekey)?);
                             }
-                            1010 | 1011 => {
+                            1010 | 1011 | 1002 | 1105 | 1107 | 1109 | 1110 => {
                                 let length = usize::from(word(&mut stream)?);
                                 read_bytes(&mut stream, length, 65_535)?;
                             }
-                            _ => {
-                                return Err(failed("unexpected message before control encryption"));
+                            1104 => {
+                                let _id = integer(&mut stream)?;
+                                let size = integer(&mut stream)? as usize;
+                                read_bytes(&mut stream, size, 1_048_576)?;
+                            }
+                            -223 => (),
+                            unknown => {
+                                return Err(failed(&format!(
+                                    "unexpected message {unknown} before control encryption"
+                                )));
                             }
                         }
                     }
@@ -247,15 +422,19 @@ impl Channel {
                         break;
                     }
                 }
-                _ => {
-                    return Err(failed(
-                        "the Mac requires a session choice; use the account logged into its desktop",
-                    ));
+                other => {
+                    return Err(failed(&format!(
+                        "unexpected message type {other} before control encryption"
+                    )));
                 }
             }
         }
-        let cipher =
-            cipher.ok_or_else(|| failed("the Mac did not enable encrypted HEVC control"))?;
+        let cipher = cipher.ok_or_else(|| {
+            Error::ConnectionLost(
+                "the Mac did not start the HEVC session in time; if it is opening a separate session, try again in a minute"
+                    .into(),
+            )
+        })?;
         stream.write_all(&[0x12, 0, 0, 2, 0, 1, 0, 0])?;
         stream.flush()?;
         thread::sleep(Duration::from_millis(200));
@@ -278,7 +457,11 @@ impl Channel {
                 file_wire: Vec::new(),
                 file_remaining: 0,
             },
-            ServerInfo { size, name },
+            Started {
+                info: ServerInfo { size, name },
+                selected,
+                virtual_display,
+            },
         ))
     }
 

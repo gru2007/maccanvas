@@ -2,6 +2,7 @@ use std::{io::Write, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::apple_hps::{display::HevcDisplay, session_select::SessionChoice};
 use crate::error::{Error, Result};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,10 +113,10 @@ impl Encoding {
                 "Raw: no pixel compression and the lowest compression CPU cost. Best only on fast trusted links; full-frame 4K motion can require several gigabits per second."
             }
             Self::Hevc30 => {
-                "Apple High Performance HEVC/H.265 at up to 30 FPS. Lower stream and decoding load than 60 FPS; preserves the Mac's physical desktop. Requires Mac account login and UDP on the VNC port and the next port. A native decoder is bundled; no codec extension is needed. Apply reconnects automatically when needed. Use Clipboard for encrypted text sharing."
+                "Apple High Performance HEVC/H.265 at up to 30 FPS. Lower stream and decoding load than 60 FPS. Streams the Mac's physical display or a dedicated virtual display (see below). Requires Mac account login and UDP on the VNC port and the next port. A native decoder is bundled; no codec extension is needed. Apply reconnects automatically when needed. Use Clipboard for encrypted text sharing."
             }
             Self::Hevc60 => {
-                "Default: Apple High Performance HEVC/H.265 at up to 60 FPS. Smoother motion with higher decoding and bandwidth use. Uses the same physical Mac desktop, encrypted control and SRTP video, with native decoding and software fallback. Requires a compatible Mac, Mac account login and UDP on both media ports. Apply reconnects automatically when needed."
+                "Default: Apple High Performance HEVC/H.265 at up to 60 FPS. Smoother motion with higher decoding and bandwidth use. Streams the Mac's physical display or a dedicated virtual display at your resolution, with encrypted control and SRTP video, with native decoding and software fallback. Requires a compatible Mac, Mac account login and UDP on both media ports. Apply reconnects automatically when needed."
             }
         }
     }
@@ -130,6 +131,12 @@ pub struct StreamSettings {
     pub target_kbps: u32,
     pub hevc_bitrate_bps: u32,
     pub max_fps: u16,
+    /// HEVC: what to open when another account is using the Mac's screen.
+    pub session: SessionChoice,
+    /// HEVC: stream the physical display or a virtual (dedicated) one.
+    pub display: HevcDisplay,
+    /// HEVC: render a virtual display at 2x (Retina/HiDPI).
+    pub retina: bool,
 }
 
 impl Default for StreamSettings {
@@ -141,6 +148,9 @@ impl Default for StreamSettings {
             target_kbps: 0,
             hevc_bitrate_bps: 0,
             max_fps: 60,
+            session: SessionChoice::OwnSession,
+            display: HevcDisplay::Physical,
+            retina: false,
         }
     }
 }
@@ -148,7 +158,11 @@ impl Default for StreamSettings {
 impl StreamSettings {
     pub fn requires_reconnect(self, next: Self) -> bool {
         self.encoding.requires_reconnect(next.encoding)
-            || (self.encoding.is_hevc() && self.hevc_bitrate_bps != next.hevc_bitrate_bps)
+            || (self.encoding.is_hevc()
+                && (self.hevc_bitrate_bps != next.hevc_bitrate_bps
+                    || self.session != next.session
+                    || self.display != next.display
+                    || self.retina != next.retina))
     }
 
     pub fn validate_authentication(self, authentication: crate::profiles::AuthMode) -> Result<()> {

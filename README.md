@@ -87,7 +87,7 @@ bandwidth ranges. The Mac can choose a fallback or ignore compression hints.
 Choose **30 FPS** for lower decoding load or **60 FPS** for smoother motion.
 HEVC uses **Mac account** login and needs a compatible Apple-silicon Mac
 running macOS 14 or later and UDP access on the VNC port and the next port
-(normally `5900` and `5901`). It shares the physical desktop without changing
+(normally `5900` and `5901`). By default it shares the physical desktop without changing
 the Mac's resolution or installing a Mac helper. Native CPU decoding is bundled;
 no Windows codec extension is required.
 
@@ -103,6 +103,28 @@ profiles; it does not change audio bitrate. The wire range is 1 bit/s through
 or 60 Mbps application limit. This requests an encoder ceiling, not constant
 traffic or a strict packet-level cap: static content uses less bandwidth, bursts
 can exceed the average, and the Mac may clamp or reject unsupported rates.
+
+### Sessions and virtual displays (Apple High Performance features)
+
+These match the options of Apple's own Screen Sharing app between two Macs:
+
+- **If someone else is signed in on the Mac.** macOS asks the viewer which
+  session to open when the account you log in with is not the one using the
+  Mac's screen. *Log in to my own session* (default, Apple's "Log in as
+  yourself") opens your own desktop on a virtual display without disturbing
+  the other person. *Ask to share their screen* shows them a request; they
+  have 90 seconds to click Allow. Earlier versions failed here with
+  `Apple HEVC: unexpected message before control encryption`.
+- **Mac display.** *Physical display* mirrors the Mac's own panel (default).
+  A *virtual display* (match this monitor, 1080p, 1440p, 1600p or 2160p) makes
+  the Mac render a dedicated display at your resolution, so text is 1:1 sharp
+  instead of scaled; the Mac's own screen stays dark while you are connected.
+  **Retina (HiDPI)** draws the interface at 2x, like a Retina Mac. Without it
+  everything is smaller and uses about a quarter of the pixels (less bandwidth).
+  The Mac caps virtual displays at 3840 x 2160. A separate login session
+  always uses a virtual display.
+- Opening a separate session can take a while because macOS logs the account
+  in first; MacCanvas waits up to 60 seconds for the encrypted session to start.
 
 ### Client graphics support
 

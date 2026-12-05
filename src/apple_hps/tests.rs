@@ -179,17 +179,25 @@ fn media_answer() -> Vec<u8> {
 
 #[test]
 fn encrypted_apple_peer_decodes_real_hevc_and_preserves_input_and_hello_gates() {
-    encrypted_apple_peer(false, 0, false);
+    encrypted_apple_peer(false, 0, false, false);
 }
 
 #[test]
 fn unexpected_hevc_control_disconnect_requests_automatic_reconnect() {
-    encrypted_apple_peer(true, 0, false);
+    encrypted_apple_peer(true, 0, false, false);
 }
 
 #[test]
 fn cold_hevc_connection_retries_before_showing_an_error() {
-    encrypted_apple_peer(false, 2, false);
+    encrypted_apple_peer(false, 2, false, false);
+}
+
+/// macOS 27 asks which session to open when another account ("screen")
+/// is using the Mac's display; older MacCanvas mistook this prompt for a
+/// framebuffer update ("unexpected message before control encryption").
+#[test]
+fn hevc_answers_the_session_prompt_with_a_separate_virtual_session() {
+    encrypted_apple_peer(false, 0, false, true);
 }
 
 const DROP_FILE: &[u8] = b"The encrypted Windows file contents.";
@@ -197,7 +205,7 @@ const FETCH_FILE: &[u8] = b"The encrypted Mac file contents.";
 
 #[test]
 fn encrypted_apple_file_drag_round_trips() {
-    encrypted_apple_peer(false, 0, true);
+    encrypted_apple_peer(false, 0, true, false);
 }
 
 fn bind_loopback_peer() -> (TcpListener, UdpSocket, UdpSocket, u16) {
@@ -228,7 +236,12 @@ fn bind_loopback_peer() -> (TcpListener, UdpSocket, UdpSocket, u16) {
     panic!("Could not reserve Apple Screen Sharing test ports: {last_error:?}");
 }
 
-fn encrypted_apple_peer(drop_connection: bool, startup_failures: usize, test_files: bool) {
+fn encrypted_apple_peer(
+    drop_connection: bool,
+    startup_failures: usize,
+    test_files: bool,
+    session_prompt: bool,
+) {
     let _peer_test = PEER_TEST.lock().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let mut audit = Audit::start(directory.path().join("audit")).unwrap();
@@ -303,12 +316,43 @@ fn encrypted_apple_peer(drop_connection: bool, startup_failures: usize, test_fil
         info.extend_from_slice(&(extended_name.len() as u32).to_be_bytes());
         info.extend_from_slice(&extended_name);
         socket.write_all(&info).unwrap();
+        if session_prompt {
+            // The exact prompt macOS 27.2 sends after ServerInit.
+            let mut prompt = [0; 76];
+            prompt[..8].copy_from_slice(&[0, 0x4a, 0, 1, 0, 0, 0, 7]);
+            prompt[12..18].copy_from_slice(b"screen");
+            socket.write_all(&prompt).unwrap();
+            let mut choice = [0; 202];
+            socket.read_exact(&mut choice).unwrap();
+            assert_eq!(&choice[..10], &[0, 200, 0, 2, 0, 0, 0, 0, 2, 0]);
+            let mut account = choice[0x4a..].to_vec();
+            for block in account.as_chunks_mut::<16>().0 {
+                aes.decrypt_block(block.into());
+            }
+            assert_eq!(&account[..8], b"fixture\0");
+            assert_eq!(&account[64..76], b"FixtureOnly\0");
+            let mut acknowledgement = vec![0, 80, 0, 1];
+            acknowledgement.resize(82, 0);
+            socket.write_all(&acknowledgement).unwrap();
+        }
         let mut prelude = [0; 78];
         socket.read_exact(&mut prelude).unwrap();
         assert_eq!(&prelude[..4], &[0x21, 0, 0, 62]);
         assert_eq!(prelude[38] & 0xa0, 0xa0);
         let mut encodings = [0; 4];
         socket.read_exact(&mut encodings).unwrap();
+        if session_prompt {
+            // A separate session has no physical display: a dynamic virtual
+            // display is requested before the encodings.
+            assert_eq!(encodings[0], 0x1d);
+            let mut display =
+                vec![0; usize::from(u16::from_be_bytes([encodings[2], encodings[3]]))];
+            socket.read_exact(&mut display).unwrap();
+            assert_eq!(&display[..8], &[0, 1, 0, 1, 0, 0, 0, 0]);
+            assert_eq!(&display[8 + 0x7a..8 + 0x82], &[0, 0, 0, 1, 0, 0, 0, 4]);
+            socket.read_exact(&mut encodings).unwrap();
+        }
+        assert_eq!(encodings[0], 2);
         let mut methods =
             vec![0; usize::from(u16::from_be_bytes([encodings[2], encodings[3]])) * 4];
         socket.read_exact(&mut methods).unwrap();

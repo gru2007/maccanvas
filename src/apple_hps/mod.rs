@@ -5,10 +5,12 @@ mod bplist;
 mod control;
 mod crypto;
 pub mod cursor;
+pub mod display;
 mod file_transfer;
 mod offers;
 mod pasteboard;
 mod rtp;
+pub mod session_select;
 #[cfg(test)]
 mod tests;
 
@@ -265,12 +267,39 @@ impl Client {
             "event.outcome":"success","rfb.security.type":33,"rfb.authentication.variant":"rsa1",
             "rfb.protocol.version":"003.889",
         }))?;
-        let (mut channel, info) = Channel::bootstrap(stream, &key)?;
+        let (mut channel, started) = Channel::bootstrap(
+            stream,
+            &key,
+            control::Prelude {
+                credentials,
+                session: settings.session,
+                display: settings.display,
+                retina: settings.retina,
+                monitor: display::monitor(),
+            },
+        )?;
         drop(key);
+        let info = started.info;
+        if let Some((choice, console_user)) = &started.selected {
+            scope.critical(
+                "media.hevc.session.selected",
+                Level::Info,
+                json!({
+                    "rfb.session.choice":match choice {
+                        session_select::SessionChoice::OwnSession => "own_session",
+                        session_select::SessionChoice::ShareScreen => "share_screen",
+                    },
+                    "rfb.session.console_user":console_user,
+                }),
+            )?;
+        }
         scope.critical(
             "media.hevc.control.ready",
             Level::Info,
-            json!({"network.encrypted":true,"media.physical.width":info.size.width,"media.physical.height":info.size.height}),
+            json!({
+                "network.encrypted":true,"media.physical.width":info.size.width,"media.physical.height":info.size.height,
+                "media.virtual_display":started.virtual_display.map(|size| json!({"width":size.width,"height":size.height,"retina":settings.retina})),
+            }),
         )?;
         audio_settings.validate()?;
         let mut audio_pending = VecDeque::new();
@@ -329,7 +358,14 @@ impl Client {
         if canvas.width * canvas.height > 16_777_216 {
             return Err(failed("negotiated HEVC canvas exceeds the pixel limit"));
         }
-        let (scaled, backing) = layout.unwrap_or((info.size, canvas));
+        let fallback_scaled = match started.virtual_display {
+            Some(pixels) if settings.retina => {
+                Extent::new((pixels.width / 2).max(1), (pixels.height / 2).max(1))?
+            }
+            Some(pixels) => pixels,
+            None => info.size,
+        };
+        let (scaled, backing) = layout.unwrap_or((fallback_scaled, canvas));
         channel.send(&control::refresh(backing))?;
         scope.critical(
             "media.hevc.transport.ready",
@@ -340,7 +376,7 @@ impl Client {
                 "media.width":canvas.width,"media.height":canvas.height,
                 "media.requested_fps":if sixty_fps {60} else {30},
                 "server.video.port":video_port,"server.control.port":peer.port(),
-                "media.decoder":"libde265","media.curtain":false,
+                "media.decoder":"libde265","media.curtain":started.virtual_display.is_some(),
             }),
         )?;
         let receiver = Srtp::new(&offers.video_receive);

@@ -32,7 +32,10 @@ use maccanvas::{
     profiles::{self, AuthMode, Profile, Settings},
     render::{Job, Renderer},
     session::{Event, Frames, Request, Session},
-    streaming::{Encoding, StreamSettings, encoding_name, parse_hevc_bitrate_mbps, raw_estimate},
+    streaming::{
+        Encoding, HevcDisplay, SessionChoice, StreamSettings, encoding_name,
+        parse_hevc_bitrate_mbps, raw_estimate,
+    },
     telemetry::{self, Monitor},
     theme,
     updates::{self, Updater},
@@ -896,6 +899,9 @@ fn stream_form(app: &App, settings: StreamSettings) {
         .into(),
     );
     app.set_max_fps(settings.max_fps.to_string().into());
+    app.set_hevc_session_index(settings.session.index());
+    app.set_hevc_display_index(settings.display.index());
+    app.set_hevc_retina(settings.retina);
     app.set_encoding_description(settings.encoding.description().into());
 }
 
@@ -937,6 +943,9 @@ fn read_stream_form(app: &App) -> Result<StreamSettings> {
             .get_max_fps()
             .parse::<u16>()
             .map_err(|_| Error::Configuration("Maximum update rate must be 1-120".into()))?,
+        session: SessionChoice::from_index(app.get_hevc_session_index())?,
+        display: HevcDisplay::from_index(app.get_hevc_display_index())?,
+        retina: app.get_hevc_retina(),
     };
     settings.validate()?;
     Ok(settings)
