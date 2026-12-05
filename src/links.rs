@@ -6,14 +6,10 @@ use windows::{
 use crate::error::{Error, Result};
 
 pub fn open_about_link(index: i32) -> Result<()> {
-    let releases = format!(
-        "https://github.com/{}/releases/latest",
-        crate::RELEASE_REPOSITORY
-    );
     let link = match index {
         0 => crate::AUTHOR_GITHUB,
         1 => crate::REPOSITORY,
-        2 => releases.as_str(),
+        2 => "https://github.com/false00/maccanvas/releases/latest",
         3 => "https://curl.red",
         4 => "https://github.com/false00/maccanvas/blob/main/LICENSE",
         _ => return Err(Error::Configuration("Unknown About link".into())),
