@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  # Keep a fork's in-app updates and audio downloads on that fork.
+  MACCANVAS_RELEASE_REPOSITORY: ${{ github.repository }}
+
 permissions:
   contents: read
 

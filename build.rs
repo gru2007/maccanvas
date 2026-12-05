@@ -60,6 +60,7 @@ fn main() {
         println!("cargo:rerun-if-changed=LICENSE");
         println!("cargo:rerun-if-changed=THIRD_PARTY_NOTICES.txt");
         println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+        println!("cargo:rerun-if-env-changed=MACCANVAS_RELEASE_REPOSITORY");
         let (built, clock) = match std::env::var("SOURCE_DATE_EPOCH") {
             Ok(value) => (
                 chrono::DateTime::from_timestamp(
