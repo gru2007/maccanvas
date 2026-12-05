@@ -10,10 +10,6 @@ on:
         required: true
         type: string
 
-env:
-  # Keep a fork's in-app updates and audio downloads on that fork.
-  MACCANVAS_RELEASE_REPOSITORY: ${{ github.repository }}
-
 permissions:
   contents: write
 

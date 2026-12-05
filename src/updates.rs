@@ -37,7 +37,7 @@ mod shortcuts;
 
 pub use notes::{Note, NoteKind, markdown as notes_markdown, plain_text as notes_text};
 
-const REPOSITORY: &str = crate::RELEASE_REPOSITORY;
+const REPOSITORY: &str = "false00/maccanvas";
 const ASSET: &str = "MacCanvas-windows-x64.exe";
 const MAX_EXE: u64 = 100 * 1024 * 1024;
 const MAX_METADATA: u64 = 256 * 1024;
@@ -665,12 +665,8 @@ mod tests {
         bytes[132..134].copy_from_slice(&[0x64, 0x86]);
         bytes[152..154].copy_from_slice(&[0x0b, 0x02]);
         let release = Release {
-            version: Version::new(9, 0, 0),
-            tag: "v9.0.0".into(),
-            size: bytes.len() as u64,
-            sha256: format!("{:x}", Sha256::digest(&bytes)),
-            notes: Vec::new(),
-            url: format!("https://github.com/{REPOSITORY}/releases/download/v9.0.0/{ASSET}"),
+            version: Version::new(9, 0, 0), tag: "v9.0.0".into(), size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&bytes)), notes: Vec::new(), url: "https://github.com/false00/maccanvas/releases/download/v9.0.0/MacCanvas-windows-x64.exe".into(),
         };
         (bytes, release)
     }
