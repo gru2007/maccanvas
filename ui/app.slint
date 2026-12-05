@@ -159,6 +159,7 @@ export component App inherits Window {
     in-out property <int> hevc-session-index: 0;
     in-out property <int> hevc-display-index: 0;
     in-out property <bool> hevc-retina: false;
+    in property <bool> hevc-virtual-displays: false;
     in-out property <string> max-fps: "60";
     in property <string> encoding-description;
     in property <string> bandwidth-description: "Default: HEVC / H.265, adaptive bitrate, up to 60 FPS.";
@@ -630,17 +631,17 @@ export component App inherits Window {
                             model: ["Log in to my own session (default)", "Ask to share their screen"];
                             current-index <=> root.hevc-session-index;
                         }
-                        if root.encoding-index < 2 : Text { text: root.hevc-session-index == 0 ? "Like Apple's \"Log in as yourself\": opens your account's own desktop on a virtual display, at full High Performance quality, without disturbing the person at the Mac. Only used when another account is using the Mac's screen." : "Like Apple's \"Ask to share the display\": the signed-in user sees a request and must click Allow within 90 seconds."; color: root.muted; font-size: 12px; wrap: word-wrap; }
-                        if root.encoding-index < 2 : Caption { text: "Mac display"; }
-                        if root.encoding-index < 2 : ComboBox {
+                        if root.encoding-index < 2 : Text { text: root.hevc-session-index == 0 ? "Like Apple's \"Log in as yourself\": opens your account's own desktop, at full High Performance quality, without disturbing the person at the Mac. Only used when another account is using the Mac's screen." : "Like Apple's \"Ask to share the display\": the signed-in user sees a request and must click Allow within 90 seconds."; color: root.muted; font-size: 12px; wrap: word-wrap; }
+                        if root.encoding-index < 2 && root.hevc-virtual-displays : Caption { text: "Mac display"; }
+                        if root.encoding-index < 2 && root.hevc-virtual-displays : ComboBox {
                             accessible-label: "Mac display";
                             accessible-action-set-value(value) => { self.current-value = value; }
                             height: 36px;
                             model: ["Physical display (mirror the Mac's screen)", "Virtual display - match this monitor", "Virtual display - 1920 x 1080", "Virtual display - 2560 x 1440", "Virtual display - 2560 x 1600", "Virtual display - 3840 x 2160"];
                             current-index <=> root.hevc-display-index;
                         }
-                        if root.encoding-index < 2 && root.hevc-display-index > 0 : CheckBox { text: "Retina (HiDPI): draw the Mac interface at 2x"; checked <=> root.hevc-retina; }
-                        if root.encoding-index < 2 : Text { text: root.hevc-display-index == 0 ? "Streams the Mac's own panel at its current resolution. A separate login session always uses a virtual display that matches this monitor." : "Like Apple's High Performance virtual display: the Mac renders a dedicated display at your resolution instead of scaling its panel, so text stays 1:1 sharp. Its own screen stays dark while you are connected. Retina keeps interface sizes normal on high-DPI monitors; without it, everything is drawn smaller and uses about 1/4 of the pixels. The Mac caps virtual displays at 3840 x 2160."; color: root.muted; font-size: 12px; wrap: word-wrap; }
+                        if root.encoding-index < 2 && root.hevc-virtual-displays && root.hevc-display-index > 0 : CheckBox { text: "Retina (HiDPI): draw the Mac interface at 2x"; checked <=> root.hevc-retina; }
+                        if root.encoding-index < 2 && root.hevc-virtual-displays : Text { text: root.hevc-display-index == 0 ? "Streams the Mac's own panel at its current resolution. A separate login session always uses a virtual display that matches this monitor." : "Like Apple's High Performance virtual display: the Mac renders a dedicated display at your resolution instead of scaling its panel, so text stays 1:1 sharp. Its own screen stays dark while you are connected. Retina keeps interface sizes normal on high-DPI monitors; without it, everything is drawn smaller and uses about 1/4 of the pixels. The Mac caps virtual displays at 3840 x 2160."; color: root.muted; font-size: 12px; wrap: word-wrap; }
                         if root.manual-bandwidth && root.encoding-index >= 2 : HorizontalLayout {
                             Caption { text: "Target (Mbps)"; }
                             LineEdit { accessible-label: "Bandwidth target Mbps"; text <=> root.target-mbps; input-type: InputType.decimal; }

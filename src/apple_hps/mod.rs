@@ -76,6 +76,40 @@ fn bind_udp(address: SocketAddr) -> Result<UdpSocket> {
     Ok(socket)
 }
 
+/// The Mac always sends High Performance media to the viewer's IP address on
+/// these UDP ports (audio and control on the first, video on the second),
+/// whatever TCP port the viewer connected to: screensharingd logs it as
+/// "startingUDPPort 5900" and AVConference as vcMediaStreamDestPort 5900/5901.
+const VIEWER_UDP_PORTS: (u16, u16) = (5900, 5901);
+
+/// Binds the viewer's two UDP sockets on the ports the Mac sends to. When the
+/// Mac is reached through a forwarded port (say 45900), the 1-byte punches sent
+/// from these sockets to the forwarded ports open the NAT and firewall state
+/// that the Mac's replies from 5900/5901 travel back through. Falls back to the
+/// forwarded ports, as before, if another program holds 5900/5901 here.
+fn bind_viewer_udp(
+    local: std::net::IpAddr,
+    forwarded: (u16, u16),
+) -> Result<(UdpSocket, UdpSocket)> {
+    let preferred = (
+        bind_udp(SocketAddr::new(local, VIEWER_UDP_PORTS.0)),
+        bind_udp(SocketAddr::new(local, VIEWER_UDP_PORTS.1)),
+    );
+    if let (Ok(control), Ok(video)) = preferred {
+        return Ok((control, video));
+    }
+    if forwarded == VIEWER_UDP_PORTS {
+        return Err(failed(format!(
+            "cannot bind UDP ports {} and {}. Close other HEVC viewers using them.",
+            VIEWER_UDP_PORTS.0, VIEWER_UDP_PORTS.1
+        )));
+    }
+    Ok((
+        bind_udp(SocketAddr::new(local, forwarded.0))?,
+        bind_udp(SocketAddr::new(local, forwarded.1))?,
+    ))
+}
+
 fn send_udp(
     socket: &UdpSocket,
     peer: SocketAddr,
@@ -259,8 +293,12 @@ impl Client {
             .ok_or_else(|| failed("HEVC requires a control port below 65535"))?;
         let control_peer = peer;
         let video_peer = SocketAddr::new(peer.ip(), video_port);
-        let control_socket = bind_udp(SocketAddr::new(local.ip(), peer.port()))?;
-        let video_socket = bind_udp(SocketAddr::new(local.ip(), video_port))?;
+        let (control_socket, video_socket) =
+            bind_viewer_udp(local.ip(), (peer.port(), video_port))?;
+        let local_udp = (
+            control_socket.local_addr()?.port(),
+            video_socket.local_addr()?.port(),
+        );
         let counters = stream.counters.clone();
         let key = control::authenticate(&mut stream, credentials)?;
         scope.critical("security.authentication.completed",Level::Info,json!({
@@ -376,6 +414,7 @@ impl Client {
                 "media.width":canvas.width,"media.height":canvas.height,
                 "media.requested_fps":if sixty_fps {60} else {30},
                 "server.video.port":video_port,"server.control.port":peer.port(),
+                "client.control.port":local_udp.0,"client.video.port":local_udp.1,
                 "media.decoder":"libde265","media.curtain":started.virtual_display.is_some(),
             }),
         )?;
@@ -952,9 +991,24 @@ impl Client {
             self.request_keyframe()?;
         }
         if self.decoded == 0 && self.video_started.elapsed() > Duration::from_secs(20) {
-            return Err(Error::ConnectionLost(
-                "no decodable HEVC video arrived. Check UDP ports 5900/5901, the Mac's High Performance support, and its active desktop.".into(),
-            ));
+            // Not a ConnectionLost: retrying cannot fix a blocked UDP path, and
+            // every retry makes the Mac set up (and tear down) a whole High
+            // Performance session again, which has hung its WindowServer.
+            return Err(failed(if self.authenticated == 0 {
+                format!(
+                    "no HEVC video packets reached this PC. The Mac sends them from its UDP ports 5900 and 5901 to UDP ports 5900 and 5901 on this PC (listening on {} and {}), so a router or relay in front of the Mac must forward UDP ports {} and {} to the Mac's 5900 and 5901, and this PC's firewall and router must let the replies in; a TCP-only port forward is not enough. Use the Standard or Adaptive preset until it does.",
+                    self.control_socket
+                        .local_addr()
+                        .map_or(0, |address| address.port()),
+                    self.video_socket
+                        .local_addr()
+                        .map_or(0, |address| address.port()),
+                    self.control_peer.port(),
+                    self.video_peer.port()
+                )
+            } else {
+                "HEVC video arrived but no picture could be decoded. Use the Standard or Adaptive preset.".into()
+            }));
         }
         if self.decoded != 0 {
             match self.watchdog.action(now) {

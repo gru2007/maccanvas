@@ -196,7 +196,7 @@ fn cold_hevc_connection_retries_before_showing_an_error() {
 /// is using the Mac's display; older MacCanvas mistook this prompt for a
 /// framebuffer update ("unexpected message before control encryption").
 #[test]
-fn hevc_answers_the_session_prompt_with_a_separate_virtual_session() {
+fn hevc_answers_the_session_prompt_without_requesting_a_virtual_display() {
     encrypted_apple_peer(false, 0, false, true);
 }
 
@@ -255,7 +255,7 @@ fn encrypted_apple_peer(
             let (socket, _) = listener.accept().unwrap();
             drop(socket);
         }
-        let (mut socket, peer) = listener.accept().unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(15)))
             .unwrap();
@@ -341,17 +341,9 @@ fn encrypted_apple_peer(
         assert_eq!(prelude[38] & 0xa0, 0xa0);
         let mut encodings = [0; 4];
         socket.read_exact(&mut encodings).unwrap();
-        if session_prompt {
-            // A separate session has no physical display: a dynamic virtual
-            // display is requested before the encodings.
-            assert_eq!(encodings[0], 0x1d);
-            let mut display =
-                vec![0; usize::from(u16::from_be_bytes([encodings[2], encodings[3]]))];
-            socket.read_exact(&mut display).unwrap();
-            assert_eq!(&display[..8], &[0, 1, 0, 1, 0, 0, 0, 0]);
-            assert_eq!(&display[8 + 0x7a..8 + 0x82], &[0, 0, 0, 1, 0, 0, 0, 4]);
-            socket.read_exact(&mut encodings).unwrap();
-        }
+        // No SetDisplayConfiguration (0x1d): it hung the Mac's WindowServer,
+        // so MacCanvas must go straight to the encodings, even for a separate
+        // session (macOS gives that session a virtual display by itself).
         assert_eq!(encodings[0], 2);
         let mut methods =
             vec![0; usize::from(u16::from_be_bytes([encodings[2], encodings[3]])) * 4];
@@ -384,13 +376,30 @@ fn encrypted_apple_peer(
         socket
             .write_all(&cipher.encrypt(&media_answer()).unwrap())
             .unwrap();
+        // A Mac sends to fixed UDP ports on the viewer; this fake one sends
+        // to wherever the viewer's punches come from, so the test also passes
+        // when the viewer had to fall back from 5900/5901.
+        let punch_source = |socket: &UdpSocket| {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut punch = [0; 4];
+            loop {
+                let (length, sender) = socket.recv_from(&mut punch).unwrap();
+                if punch[..length] == [0] {
+                    return sender;
+                }
+            }
+        };
+        let client_video = punch_source(&video_socket);
+        let client_control = punch_source(&control_socket);
         let payloads = media_payloads();
         let mut encryption = SrtpSender::new(&media_key, 0x1234);
         for (index, payload) in payloads.iter().enumerate() {
             let wire = encryption
                 .packet(payload, 123456, 100, index + 1 == payloads.len())
                 .unwrap();
-            video_socket.send_to(&wire, (peer.ip(), port + 1)).unwrap();
+            video_socket.send_to(&wire, client_video).unwrap();
         }
         let mut audio_sender = SrtpSender::new(&audio_key, 0x5678);
         let mut audio = &include_bytes!("../../tests/data/apple-aac-eld-stereo.aaceld")[..];
@@ -400,7 +409,7 @@ fn encrypted_apple_peer(
             let wire = audio_sender
                 .packet(&audio[2..size + 2], timestamp, 101, false)
                 .unwrap();
-            control_socket.send_to(&wire, (peer.ip(), port)).unwrap();
+            control_socket.send_to(&wire, client_control).unwrap();
             audio = &audio[size + 2..];
             timestamp += 900;
         }
@@ -482,7 +491,7 @@ fn encrypted_apple_peer(
             .unwrap();
         for _ in 0..2 {
             let (length, sender) = video_socket.recv_from(&mut keepalive).unwrap();
-            assert_eq!(sender, std::net::SocketAddr::new(peer.ip(), port + 1));
+            assert_eq!(sender, client_video);
             assert_eq!(&keepalive[..length], &[0]);
         }
         observed.send(()).unwrap();

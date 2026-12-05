@@ -186,15 +186,15 @@ pub(super) struct Prelude<'a> {
 }
 
 impl Prelude<'_> {
-    /// The virtual display to request, if any. A separate login session has
-    /// no physical display of its own, so it always gets a virtual one.
-    fn virtual_display(&self, own_session: bool) -> Option<Extent> {
-        let display = if own_session && self.display == HevcDisplay::Physical {
-            HevcDisplay::MatchMonitor
-        } else {
-            self.display
-        };
-        display.pixels(self.monitor)
+    /// The virtual display to request, if any. Off until verified: our
+    /// SetDisplayConfiguration hung the Mac's WindowServer (macOS 27.2.1,
+    /// twice on 2026-12-05), logging out everyone on it. A separate login
+    /// session gets a virtual display from macOS itself without this message.
+    fn virtual_display(&self) -> Option<Extent> {
+        if !display::VIRTUAL_DISPLAYS_ENABLED {
+            return None;
+        }
+        self.display.pixels(self.monitor)
     }
 }
 
@@ -364,8 +364,7 @@ impl Channel {
         stream.write_all(&[0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1])?;
         stream.flush()?;
         thread::sleep(Duration::from_millis(100));
-        let own_session = matches!(selected, Some((SessionChoice::OwnSession, _)));
-        let virtual_display = prelude.virtual_display(own_session);
+        let virtual_display = prelude.virtual_display();
         if let Some(pixels) = virtual_display {
             stream.write_all(&display::configuration(pixels, prelude.retina, false)?)?;
         }

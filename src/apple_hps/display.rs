@@ -14,6 +14,11 @@ use crate::{
 const MESSAGE: u8 = 0x1d;
 const DESCRIPTOR: usize = 0x9c;
 const MODE: usize = 0x1c;
+/// Whether MacCanvas may ask the Mac for a virtual display (0x1d). Disabled:
+/// on macOS 27.2.1 the request hung WindowServer, which then logged out every
+/// user on the Mac. Keep it off until the message is verified against a
+/// capture of Apple's own client on a machine nobody else is using.
+pub const VIRTUAL_DISPLAYS_ENABLED: bool = false;
 /// screensharingd caps a virtual display's backing store at 3840x2160.
 pub const MAXIMUM: (u32, u32) = (3840, 2160);
 
