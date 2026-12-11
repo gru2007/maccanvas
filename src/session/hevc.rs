@@ -103,6 +103,7 @@ pub(super) fn run(
     let mut profile = Some(request.profile);
     let mut credentials = Some(credentials);
     while !control.cancelled.load(Ordering::Acquire) {
+        #[cfg(windows)]
         while let Some(status) = client.audio_status()? {
             events
                 .send((request.generation, Event::Audio(status)))
@@ -124,9 +125,21 @@ pub(super) fn run(
                             request
                                 .audit
                                 .event("clipboard.sent", Level::Info, attributes)?;
+                            events
+                                .send((
+                                    request.generation,
+                                    Event::ClipboardStatus(format!(
+                                        "Local → Mac · {} sent (Screen Sharing)",
+                                        content.format_label()
+                                    )),
+                                ))
+                                .map_err(|_| Error::Protocol("Connection window closed".into()))?;
                         }
                         Err(Error::Clipboard(message)) => events
-                            .send((request.generation, Event::Warning(message)))
+                            .send((
+                                request.generation,
+                                Event::ClipboardStatus(format!("Local → Mac · {message}")),
+                            ))
                             .map_err(|_| Error::Protocol("Connection window closed".into()))?,
                         Err(error) => return Err(error),
                     }
@@ -226,6 +239,7 @@ pub(super) fn run(
             }
             match frame {
                 apple_hps::Frame::Software(frame) => {
+                    #[cfg(windows)]
                     control
                         .gpu_frame
                         .lock()
@@ -236,6 +250,7 @@ pub(super) fn run(
                         .map_err(|_| Error::Display("Frame queue is unavailable".into()))? =
                         Some(Arc::new(frame));
                 }
+                #[cfg(windows)]
                 apple_hps::Frame::Gpu(frame) => {
                     frames
                         .lock()

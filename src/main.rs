@@ -18,10 +18,11 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
                 println!(
                     "{}\n\n{}",
                     include_str!("../LICENSE"),
-                    include_str!("../THIRD_PARTY_NOTICES.txt")
+                    include_str!(env!("MACCANVAS_NOTICES"))
                 );
                 return Ok(());
             }
+            #[cfg(windows)]
             "--audio-component-info" => {
                 println!(
                     "{}",
@@ -32,6 +33,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 return Ok(());
             }
+            #[cfg(windows)]
             "--video-info" => {
                 println!(
                     "{}",
@@ -51,10 +53,20 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--help" | "-h" => {
+                let executable = if cfg!(windows) {
+                    "maccanvas.exe"
+                } else {
+                    "maccanvas"
+                };
                 println!(
-                    "MacCanvas {}\n\nUsage: maccanvas.exe [--data-dir DIRECTORY]\n       maccanvas.exe --version\n       maccanvas.exe --licenses\n       maccanvas.exe --audio-component-info\n       maccanvas.exe --video-info\n       maccanvas.exe --verify-log FILE [FILE...]\n\nPasswords are entered in the window, never on the command line.",
+                    "MacCanvas {}\n\nUsage: {executable} [--data-dir DIRECTORY]\n       {executable} --version\n       {executable} --licenses\n       {executable} --verify-log FILE [FILE...]",
                     maccanvas::VERSION
                 );
+                #[cfg(windows)]
+                println!(
+                    "       {executable} --audio-component-info\n       {executable} --video-info"
+                );
+                println!("\nPasswords are entered in the window, never on the command line.");
                 return Ok(());
             }
             "--data-dir" if data_directory.is_none() => {
@@ -77,16 +89,22 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(directory) = &data_directory {
         let standard = maccanvas::profiles::default_directory()?;
-        let directory = std::path::absolute(directory)?
+        let directory = std::path::absolute(directory)?;
+        let standard = std::path::absolute(standard)?;
+        #[cfg(windows)]
+        let same = directory
             .to_string_lossy()
-            .replace('/', "\\");
-        let standard = std::path::absolute(standard)?
-            .to_string_lossy()
-            .replace('/', "\\");
-        if directory
+            .replace('/', "\\")
             .trim_end_matches('\\')
-            .eq_ignore_ascii_case(standard.trim_end_matches('\\'))
-        {
+            .eq_ignore_ascii_case(
+                standard
+                    .to_string_lossy()
+                    .replace('/', "\\")
+                    .trim_end_matches('\\'),
+            );
+        #[cfg(unix)]
+        let same = directory == standard;
+        if same {
             data_directory = None;
         }
     }
@@ -129,6 +147,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    #[cfg(windows)]
     let terminal = std::env::args().skip(1).any(|argument| {
         matches!(
             argument.as_str(),
@@ -142,6 +161,7 @@ fn main() {
     });
     if let Err(error) = start() {
         eprintln!("MacCanvas: {error}");
+        #[cfg(windows)]
         if !terminal {
             unsafe {
                 use windows::{

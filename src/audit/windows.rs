@@ -10,7 +10,6 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HLOCAL, LocalFree},
@@ -47,6 +46,7 @@ use windows::{
     core::{BOOL, HSTRING, PWSTR},
 };
 
+use super::hash_file;
 use crate::error::{Error, Result};
 
 struct Handle(HANDLE);
@@ -207,25 +207,6 @@ impl Drop for LockGuard<'_> {
             eprintln!("MacCanvas audit lock release failed: {error}");
         }
     }
-}
-
-pub fn hash_file(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
-    if file.metadata()?.len() > 256 * 1024 * 1024 {
-        return Err(Error::Audit(
-            "Executable is larger than the 256 MiB evidence limit".into(),
-        ));
-    }
-    let mut digest = Sha256::new();
-    let mut bytes = [0_u8; 64 * 1024];
-    loop {
-        let size = file.read(&mut bytes)?;
-        if size == 0 {
-            break;
-        }
-        digest.update(&bytes[..size]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn file_time(value: FILETIME) -> (u64, String) {
@@ -451,4 +432,24 @@ pub fn incomplete_tail(path: &Path) -> Result<bool> {
     let mut last = [0_u8; 1];
     file.read_exact(&mut last)?;
     Ok(last != [b'\n'])
+}
+
+pub type Owner = String;
+
+pub fn current_owner() -> Result<Owner> {
+    current_sid()
+}
+
+pub fn thread_id() -> u64 {
+    u64::from(unsafe { ::windows::Win32::System::Threading::GetCurrentThreadId() })
+}
+
+pub fn open_log(path: &Path, owner: &Owner) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    protect(path, owner, false)?;
+    Ok(file)
 }

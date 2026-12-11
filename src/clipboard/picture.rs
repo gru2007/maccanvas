@@ -1,12 +1,12 @@
 use std::io::Cursor;
 
+#[cfg(windows)]
+use image::codecs::bmp::BmpDecoder;
 use image::{
     DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
-    codecs::{
-        bmp::BmpDecoder,
-        png::{CompressionType, FilterType, PngEncoder},
-    },
+    codecs::png::{CompressionType, FilterType, PngEncoder},
 };
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::RPC_E_CHANGED_MODE,
     Graphics::Imaging::{
@@ -25,6 +25,7 @@ use super::MAX_PNG;
 
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: usize = 16 * 1024 * 1024;
+#[cfg(windows)]
 pub(super) const MAX_DIB: usize = MAX_PIXELS * 4 + 4096;
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -60,7 +61,7 @@ fn limits() -> Limits {
     limits
 }
 
-fn pixels(width: u32, height: u32) -> Option<usize> {
+pub(super) fn pixels(width: u32, height: u32) -> Option<usize> {
     let size = (width as usize).checked_mul(height as usize)?;
     (width <= MAX_SIDE && height <= MAX_SIDE && size > 0 && size <= MAX_PIXELS).then_some(size)
 }
@@ -72,7 +73,7 @@ fn into_image(mut decoder: impl ImageDecoder) -> Option<DynamicImage> {
     DynamicImage::from_decoder(decoder).ok()
 }
 
-fn decode(bytes: &[u8], format: ImageFormat) -> Option<DynamicImage> {
+pub(super) fn decode(bytes: &[u8], format: ImageFormat) -> Option<DynamicImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits());
     into_image(reader.into_decoder().ok()?)
@@ -85,7 +86,7 @@ fn encode(image: DynamicImage) -> Option<Zeroizing<Vec<u8>>> {
     encode_rgba(width, height, &rgba)
 }
 
-fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+pub(super) fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let mut output = Zeroizing::new(Vec::new());
     PngEncoder::new_with_quality(&mut *output, CompressionType::Fast, FilterType::Adaptive)
         .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
@@ -147,6 +148,7 @@ fn supported_tiff(bytes: &[u8]) -> bool {
             .is_some_and(|(width, height)| pixels(width, height).is_some())
 }
 
+#[cfg(windows)]
 pub(crate) fn tiff_to_png(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     struct ComApartment;
     impl Drop for ComApartment {
@@ -189,6 +191,7 @@ pub(crate) fn tiff_to_png(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     encode_rgba(width, height, &data)
 }
 
+#[cfg(windows)]
 pub(super) fn dib_to_png(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let header = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
     let compression = bytes.get(16..20);
@@ -212,6 +215,7 @@ pub(super) fn dib_to_png(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     encode(into_image(decoder)?)
 }
 
+#[cfg(windows)]
 pub(super) fn png_to_dib(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let image = decode(png_bytes(bytes)?, ImageFormat::Png)?.into_rgba8();
     let (width, height) = image.dimensions();
@@ -242,7 +246,7 @@ pub(super) fn png_to_dib(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     Some(dib)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -341,4 +345,12 @@ mod tests {
         padded.extend_from_slice(&[0; 12]);
         assert_eq!(png_bytes(&padded), Some(sample.as_slice()));
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn tiff_to_png(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    if !supported_tiff(bytes) {
+        return None;
+    }
+    encode(decode(bytes, ImageFormat::Tiff)?)
 }

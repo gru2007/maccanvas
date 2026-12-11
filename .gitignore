@@ -1,5 +1,6 @@
 /target/
 /dist/
+/dist-upload/
 *.log
 /crates/audio-codec-tool/target/
 /crates/audio-codec-tool/Cargo.lock

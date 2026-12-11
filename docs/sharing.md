@@ -5,18 +5,18 @@ and drop in High Performance mode. The **Files** browser uses SSH/SFTP.
 
 ## High Performance clipboard
 
-HEVC sessions share Unicode text, web URLs, PNG images, and RTF over the
-encrypted Apple Screen Sharing connection by default. Copy in the Mac window and
-paste in Windows as usual. Ctrl+V in the connected viewer sends the Windows
-clipboard before forwarding the paste to the Mac when **Ctrl shortcuts act as
-Command** is enabled. When it is off, the **Clipboard** panel shows **Paste
-Windows clipboard** instead. Windows clipboard data leaves the PC only when you
-paste into the Mac; Mac copies are applied to the Windows clipboard while the
-viewer is the active window.
+HEVC sessions share Unicode text and images over the encrypted Apple Screen
+Sharing connection by default. Windows also supports RTF. Mac copies apply
+while the remote desktop has focus. With **Ctrl shortcuts act as Command**
+enabled, Ctrl+V sends the local clipboard before forwarding the paste to the Mac.
+The **Clipboard** panel also has a **Paste local clipboard on Mac** button.
 
-The toolbar shows **Clipboard: On** or **Clipboard: Off**. Clear **Share
-clipboard with Mac** in that panel to keep the clipboards separate. The choice
-applies to every Mac and is remembered.
+The toolbar shows **Clipboard: On** or **Clipboard: Off** and the Clipboard
+panel explains the current mode. The status bar and the panel show the latest
+clipboard activity, including direction, transport and whether the operation
+is waiting, succeeded or failed. Clipboard contents are kept out of the status.
+The sharing preference is remembered separately for High Performance and
+Standard VNC.
 
 Windows bitmap clipboard images and Mac TIFF clipboard images can be converted
 to PNG. Mac TIFF images must be uncompressed or use LZW, Deflate, or PackBits
@@ -25,7 +25,7 @@ and RTF each have a 1 MiB limit. RTF that embeds or links objects is not
 shared; its plain text and images still are. The destination app chooses which
 clipboard format to use. SFTP file transfers are available from **Files**.
 
-## High Performance file transfers
+## Windows High Performance file transfers
 
 - **Windows to Mac.** Drag a file from Explorer onto the Mac desktop or into
   an open Finder folder in MacCanvas.
@@ -42,17 +42,16 @@ its receipt records the staged temporary file instead.
 
 ## Standard VNC clipboard
 
-1. Connect to the Mac.
-2. Before SSH is connected, click **Copy Mac** in the toolbar to open the Clipboard
-   authentication panel and enable **Share plain text over VNC (not encrypted)**.
-3. Use Ctrl+C / Ctrl+V with the default Ctrl-to-Command mapping. When it is off,
-   the panel shows **Paste Windows text**.
+1. Connect to the Mac and open **Clipboard** in the toolbar.
+2. Enable **Share plain text over VNC**.
+3. Use Ctrl+C / Ctrl+V with the default Ctrl-to-Command mapping or choose
+   **Paste local text on Mac** in the Clipboard panel.
 
-Windows clipboard text is read only when you request a paste, not continuously
-monitored. Incoming Mac text is applied while the remote canvas has focus and
-the viewer is the foreground window. An incoming update can replace the Windows
-clipboard. Pending Mac text is discarded if the Windows clipboard changes first.
-Disabling sharing clears the viewer's cached clipboard text.
+Local clipboard text is read when you request a paste. Incoming Mac text is
+applied while the remote desktop has focus and the viewer is in the foreground.
+If the local clipboard changes before an incoming update can be applied,
+MacCanvas skips that update. Disabling sharing clears the viewer's cached
+clipboard text.
 
 Standard RFB CutText uses ISO-8859-1 (Latin-1). MacCanvas never guesses that an
 unnegotiated server uses UTF-8 and never replaces unsupported characters with `?`.
@@ -70,7 +69,7 @@ On the Mac, enable **System Settings > General > Sharing > Remote Login** and
 allow your account. Screen Sharing alone does not provide SSH/SFTP.
 Keep both services behind a VPN rather than exposing ports 5900 or 22 publicly.
 
-Click **Copy Mac**, **Send Windows**, or **Files** in an active screen-sharing session.
+Click **Copy Mac**, **Send Windows** (**Send Local** on Linux and macOS), or **Files** in an active screen-sharing session.
 The clipboard buttons open **Clipboard** for authentication when needed. The host is the connected
 Mac; the default SSH port is 22. Enter the Mac account login or choose its saved
 login. A separate classic VNC password is not an SSH account password.
@@ -106,10 +105,14 @@ There is deliberately no “accept changed keys” switch.
 
 ## Files
 
-- Browse the Mac account's folders; enter a path directly or use **Up**.
-- Choose **Send a file...** to upload to the displayed folder. The optional
-  name field lets you choose a different destination name.
-- Choose **Receive** beside a file to select a new Windows destination.
+- Navigate with **Home**, **Up**, or the buttons in the current folder path.
+  The address field accepts absolute paths, paths relative to the displayed
+  folder, and `~/` paths relative to the SSH home.
+- Use **Copy path** to copy the current folder or a file's full remote path.
+- Drop local files into the **Files** panel to upload them one at a time to the
+  displayed folder. The queue stops when a transfer fails or is cancelled.
+  **Send a file…** opens the local chooser and supports an optional new name.
+- Choose **Receive** beside a file to select a local destination.
 - Existing files are never replaced. Folders, symlinks, and special files are
   not transferred or followed as file entries.
 - Files are streamed in bounded chunks, with a 1 TiB per-file limit. A folder
@@ -147,11 +150,11 @@ does not prove that the server or its filesystem is uncompromised.
 
 ## Encrypted Unicode clipboard over SSH
 
-In a standard VNC session, use **Copy Mac** or **Send Windows** in the main toolbar.
+In a standard VNC session, use **Copy Mac** or **Send Windows** (**Send Local** on Linux and macOS) in the main toolbar.
 The first action opens SSH authentication. After a successful connection the
 Clipboard panel closes and completes that action. Subsequent clicks reuse SSH.
 Closing authentication before connecting cancels the requested action.
-**Send Windows** sets the Mac clipboard, ready to
+**Send Windows** (**Send Local** on Linux and macOS) sets the Mac clipboard, ready to
 paste in the Mac app with Ctrl+V when Ctrl-to-Command is enabled.
 These are explicit operations, independent of automatic VNC clipboard sharing.
 Use the same Mac account as the shared desktop. macOS may restrict pasteboard

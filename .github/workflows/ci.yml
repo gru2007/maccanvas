@@ -1,4 +1,4 @@
-name: Windows checks
+name: Desktop checks
 
 on:
   push:
@@ -13,6 +13,8 @@ permissions:
   contents: read
 
 jobs:
+  portable:
+    uses: ./.github/workflows/portable.yml
   mac-clipboard:
     runs-on: macos-15
     steps:
@@ -26,6 +28,8 @@ jobs:
           ./native-audio-fixture stereo.aaceld
   check:
     runs-on: windows-latest
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Set up the tested Rust toolchain

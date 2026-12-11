@@ -1,3 +1,4 @@
+#[cfg_attr(unix, path = "clipboard/unix.rs")]
 pub mod native;
 mod picture;
 
@@ -51,6 +52,15 @@ impl Content {
             ));
         }
         Ok(())
+    }
+
+    pub fn format_label(&self) -> &'static str {
+        match (self.text.is_some(), self.png.is_some(), self.rtf.is_some()) {
+            (true, false, false) => "Text",
+            (false, true, false) => "Image",
+            (false, false, true) => "Rich text",
+            _ => "Clipboard data",
+        }
     }
 
     pub fn audit(&self, direction: &'static str) -> serde_json::Value {

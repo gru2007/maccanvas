@@ -1,4 +1,12 @@
-use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering};
+#[cfg(unix)]
+use slint::winit_030::WinitWindowAccessor;
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::Ordering,
+};
 
 use maccanvas::{
     audit::{Level, Scope},
@@ -15,7 +23,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use tokio::sync::oneshot;
 
 use super::{State, window_handle};
-use crate::{App, FileRow};
+use crate::{App, FilePathPart, FileRow};
 
 #[derive(Clone, Copy)]
 enum ClipboardAction {
@@ -30,6 +38,8 @@ pub(super) struct Files {
     profile: Option<Profile>,
     scope: Option<Scope>,
     directory: String,
+    dropped: VecDeque<(PathBuf, String, String)>,
+    dropping: bool,
     entries: Vec<Entry>,
     approval: Option<(SshHostKey, oneshot::Sender<bool>)>,
     last_outcome: Option<String>,
@@ -37,12 +47,14 @@ pub(super) struct Files {
     sent: u64,
     baseline: (u64, u64),
     pending_clipboard: Option<ClipboardAction>,
+    active_clipboard: Option<ClipboardAction>,
 }
 
 impl Files {
     pub fn stop(&mut self, app: &App) {
         self.approval = None;
         self.pending_clipboard = None;
+        self.active_clipboard = None;
         if let Some(client) = self.client.take() {
             client.close();
             self.retiring.push(client);
@@ -54,6 +66,9 @@ impl Files {
         app.set_files_password("".into());
         app.set_files_username("".into());
         self.directory.clear();
+        self.dropped.clear();
+        self.dropping = false;
+        app.set_files_drop_hover(false);
         self.entries.clear();
         self.last_outcome = None;
         app.set_files_path(".".into());
@@ -122,7 +137,30 @@ fn fail(app: &App, error: impl std::fmt::Display) {
     }
 }
 
+fn path_parts(directory: &str) -> Vec<FilePathPart> {
+    if directory.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = vec![FilePathPart {
+        label: "/".into(),
+        path: "/".into(),
+    }];
+    let mut path = String::new();
+    for segment in directory.split('/').filter(|part| !part.is_empty()) {
+        path.push('/');
+        path.push_str(segment);
+        parts.push(FilePathPart {
+            label: segment.into(),
+            path: path.as_str().into(),
+        });
+    }
+    parts
+}
+
 fn rows(app: &App, files: &Files) {
+    app.set_file_path_parts(ModelRc::from(Rc::new(VecModel::from(path_parts(
+        &files.directory,
+    )))));
     app.set_file_entries(ModelRc::from(Rc::new(VecModel::from(
         files
             .entries
@@ -175,7 +213,9 @@ fn prepare_ssh(app: &App, state: &mut State) -> Result<()> {
             .connection_profile
             .clone()
             .ok_or_else(|| Error::Transfer("The active Mac is unavailable".into()))?;
-        let saved = profile.authentication == AuthMode::MacLogin && profile.has_saved_credentials;
+        let saved = cfg!(windows)
+            && profile.authentication == AuthMode::MacLogin
+            && profile.has_saved_credentials;
         app.set_files_host(profile.host.clone().into());
         app.set_files_has_saved(saved);
         app.set_files_use_saved(saved);
@@ -189,21 +229,100 @@ fn prepare_ssh(app: &App, state: &mut State) -> Result<()> {
     Ok(())
 }
 
-fn clipboard_command(app: &App, state: &State, action: ClipboardAction) -> Result<()> {
+fn upload_name(local: &Path) -> Result<String> {
+    let name = local
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            Error::Transfer("The local file name cannot be represented as UTF-8".into())
+        })?;
+    files::valid_name(name)?;
+    Ok(name.into())
+}
+
+#[cfg(unix)]
+fn file_dialog(app: &App) -> rfd::FileDialog {
+    app.window()
+        .with_winit_window(|window| rfd::FileDialog::new().set_parent(window))
+        .unwrap_or_default()
+}
+
+fn pick_file(app: &App) -> Result<Option<PathBuf>> {
+    #[cfg(windows)]
+    return files::dialog::pick(window_handle(app)?);
+    #[cfg(unix)]
+    Ok(file_dialog(app)
+        .set_title("Choose a local file to send to Mac")
+        .pick_file())
+}
+
+fn save_file(app: &App, name: &str) -> Result<Option<PathBuf>> {
+    #[cfg(windows)]
+    return files::dialog::save(window_handle(app)?, name);
+    #[cfg(unix)]
+    Ok(file_dialog(app)
+        .set_title("Save file from Mac")
+        .set_file_name(name)
+        .save_file())
+}
+
+pub(super) fn drop_file(app: &App, state: &mut State, path: &Path) {
+    let result = (|| {
+        if app.get_files_busy() || !app.get_files_directory_ready() {
+            return Err(Error::Transfer("Open a Mac folder and wait for the current operation to finish before dropping files".into()));
+        }
+        let name = upload_name(path)?;
+        if !path.symlink_metadata()?.is_file() {
+            return Err(Error::Transfer("Drop regular files to upload them".into()));
+        }
+        state
+            .files
+            .dropped
+            .push_back((path.to_owned(), name, state.files.directory.clone()));
+        Ok(())
+    })();
+    if let Err(error) = result {
+        fail(app, error);
+    }
+}
+
+fn browse_path(directory: &str, path: &str) -> Result<String> {
+    // Relative paths are based on the displayed folder; ~ uses the SSH home.
+    Ok(match path {
+        "~" => ".".into(),
+        "" => return Err(Error::Transfer("Enter a Mac folder path".into())),
+        path if path.starts_with("~/") => format!("./{}", &path[2..]),
+        path if path.starts_with('/') || directory.is_empty() => path.into(),
+        path => format!("{}/{path}", directory.trim_end_matches('/')),
+    })
+}
+
+fn browse(app: &App, files: &Files, path: &str) -> Result<()> {
+    files.command(app, Command::List(browse_path(&files.directory, path)?))
+}
+
+fn clipboard_command(app: &App, state: &mut State, action: ClipboardAction) -> Result<()> {
     let command = match action {
         ClipboardAction::Copy => Command::CopyClipboard,
         ClipboardAction::Send => {
-            let (sequence, text) =
-                native::read_snapshot(window_handle(app)?)?.ok_or_else(|| {
-                    Error::Clipboard("Windows has no plain text on the clipboard".into())
-                })?;
+            let (sequence, text) = native::read_snapshot(window_handle(app)?)?
+                .ok_or_else(|| Error::Clipboard("The local clipboard has no plain text".into()))?;
             Command::SendClipboard {
                 text: zeroize::Zeroizing::new(clipboard::normalize(&text)),
                 sequence,
             }
         }
     };
-    state.files.command(app, command)
+    state.files.command(app, command)?;
+    state.files.active_clipboard = Some(action);
+    app.set_clipboard_status(
+        match action {
+            ClipboardAction::Copy => "Mac → Local · Reading plain text over SSH…",
+            ClipboardAction::Send => "Local → Mac · Sending plain text over SSH…",
+        }
+        .into(),
+    );
+    Ok(())
 }
 
 fn request_clipboard(app: &App, state: &mut State, action: ClipboardAction) -> Result<()> {
@@ -354,11 +473,40 @@ pub(super) fn wire(app: &App, state: Rc<RefCell<State>>) {
     let browsing = state.clone();
     app.on_files_browse(move || {
         if let Some(app) = weak.upgrade()
-            && let Err(error) = browsing
-                .borrow()
-                .files
-                .command(&app, Command::List(app.get_files_path().to_string()))
+            && let Err(error) = browse(&app, &browsing.borrow().files, &app.get_files_path())
         {
+            fail(&app, error);
+        }
+    });
+    let weak = app.as_weak();
+    let navigation = state.clone();
+    app.on_files_navigate(move |path| {
+        if let Some(app) = weak.upgrade()
+            && let Err(error) = browse(&app, &navigation.borrow().files, &path)
+        {
+            fail(&app, error);
+        }
+    });
+    let weak = app.as_weak();
+    let copying_path = state.clone();
+    app.on_files_copy_path(move |index| {
+        let Some(app) = weak.upgrade() else { return };
+        let result = (|| {
+            let state = copying_path.borrow();
+            let directory = &state.files.directory;
+            let path = if index < 0 {
+                directory.clone()
+            } else {
+                let entry = state.files.entries.get(index as usize).ok_or_else(|| {
+                    Error::Transfer("The selected item is no longer in this folder".into())
+                })?;
+                files::join(directory, &entry.name)?
+            };
+            native::write(window_handle(&app)?, &path)?;
+            app.set_files_status("Mac path copied to the local clipboard.".into());
+            Ok(())
+        })();
+        if let Err(error) = result {
             fail(&app, error);
         }
     });
@@ -402,7 +550,7 @@ pub(super) fn wire(app: &App, state: Rc<RefCell<State>>) {
                 }
                 (entry, remote, scope(&state.files)?.clone())
             };
-            let local = files::dialog::save(window_handle(&app)?, &safe_name(&entry.name))?;
+            let local = save_file(&app, &safe_name(&entry.name))?;
             if let Some(local) = local {
                 entering
                     .borrow()
@@ -437,7 +585,7 @@ pub(super) fn wire(app: &App, state: Rc<RefCell<State>>) {
                 }
                 (state.files.directory.clone(), scope(&state.files)?.clone())
             };
-            let local = files::dialog::pick(window_handle(&app)?)?;
+            let local = pick_file(&app)?;
             let Some(local) = local else {
                 audit.event(
                     "file.dialog.cancelled",
@@ -447,15 +595,7 @@ pub(super) fn wire(app: &App, state: Rc<RefCell<State>>) {
                 return Ok(());
             };
             let name = if app.get_files_upload_name().is_empty() {
-                local
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or_else(|| {
-                        Error::Transfer(
-                            "The Windows file name cannot be represented as UTF-8".into(),
-                        )
-                    })?
-                    .to_owned()
+                upload_name(&local)?
             } else {
                 app.get_files_upload_name().to_string()
             };
@@ -477,7 +617,8 @@ pub(super) fn wire(app: &App, state: Rc<RefCell<State>>) {
     let cancelling = state.clone();
     app.on_files_cancel(move || {
         if let Some(app) = weak.upgrade() {
-            let state = cancelling.borrow();
+            let mut state = cancelling.borrow_mut();
+            state.files.dropped.clear();
             if let Some(client) = &state.files.client {
                 client.cancel();
                 app.set_files_status("Cancelling and cleaning up temporary files...".into());
@@ -582,22 +723,34 @@ pub(super) fn tick(app: &App, state: &mut State) -> Result<()> {
                 );
             }
             Event::Completed { description } => {
-                state.files.last_outcome = Some(description.clone());
                 app.set_files_busy(false);
-                app.set_files_status(description.into());
-                state
-                    .files
-                    .command(app, Command::List(state.files.directory.clone()))?;
+                if state.files.dropped.is_empty() {
+                    state.files.dropping = false;
+                    state.files.last_outcome = Some(description.clone());
+                    app.set_files_status(description.into());
+                    state
+                        .files
+                        .command(app, Command::List(state.files.directory.clone()))?;
+                }
             }
             Event::Clipboard(text) => {
+                state.files.active_clipboard = None;
                 app.set_files_busy(false);
                 let result = state.clipboard.receive(window_handle(app)?,&text).and_then(|_| {
                     scope(&state.files)?.critical("clipboard.applied",Level::Info,json!({"clipboard.direction":"mac_to_windows","clipboard.text_bytes":text.len(),"network.protocol.name":"ssh"}))
                 });
                 match result {
-                    Ok(()) => app
-                        .set_files_status("Mac plain text is now on the Windows clipboard.".into()),
+                    Ok(()) => {
+                        let status = if cfg!(windows) {
+                            "Mac plain text is now on the Windows clipboard."
+                        } else {
+                            "Mac plain text is now on the local clipboard."
+                        };
+                        app.set_files_status(status.into());
+                        app.set_clipboard_status("Mac → Local · Plain text copied (SSH)".into());
+                    }
                     Err(error) => {
+                        app.set_clipboard_status(format!("Mac → Local · {error}").into());
                         scope(&state.files)?.event(
                             "clipboard.apply_failed",
                             Level::Warn,
@@ -608,15 +761,23 @@ pub(super) fn tick(app: &App, state: &mut State) -> Result<()> {
                 }
             }
             Event::ClipboardSent(sequence) => {
+                state.files.active_clipboard = None;
                 state.clipboard.sent(sequence);
                 app.set_files_busy(false);
                 app.set_files_status(
-                    "Windows plain text is now on the Mac clipboard. Paste it in your Mac app."
-                        .into(),
+                    "Plain text is now on the Mac clipboard. Paste it in your Mac app.".into(),
                 );
+                app.set_clipboard_status("Local → Mac · Plain text copied (SSH)".into());
             }
             Event::Failed(error) => {
                 app.set_files_busy(false);
+                if state.files.dropping {
+                    state.files.dropping = false;
+                    state.files.dropped.clear();
+                }
+                if state.files.active_clipboard.take().is_some() {
+                    app.set_clipboard_status(format!("SSH clipboard · {error}").into());
+                }
                 fail(app, error);
             }
             Event::DirectoryFailed { path, error } => {
@@ -624,14 +785,7 @@ pub(super) fn tick(app: &App, state: &mut State) -> Result<()> {
                 state.files.last_outcome = None;
                 let ready = !state.files.directory.is_empty();
                 app.set_files_directory_ready(ready);
-                app.set_files_path(
-                    if ready {
-                        state.files.directory.clone()
-                    } else {
-                        path.clone()
-                    }
-                    .into(),
-                );
+
                 app.set_files_status(
                     if ready {
                         format!("SSH connected. Showing {}.", state.files.directory)
@@ -657,6 +811,30 @@ pub(super) fn tick(app: &App, state: &mut State) -> Result<()> {
     {
         fail(app, error);
     }
+    if !app.get_files_busy()
+        && let Some((local, name, directory)) = state.files.dropped.pop_front()
+    {
+        let status = format!("Sending {name} to {directory}");
+        match state.files.command(
+            app,
+            Command::Upload {
+                local,
+                name,
+                directory,
+            },
+        ) {
+            Ok(()) => {
+                state.files.dropping = true;
+                app.set_files_status(status.into());
+            }
+            Err(error) => {
+                state.files.dropped.clear();
+                state.files.dropping = false;
+                fail(app, error);
+            }
+        }
+    }
+    app.set_files_queued(state.files.dropped.len() as i32);
     if let Some(client) = &state.files.client {
         if client.is_finished() {
             state.files.stop(app);
@@ -715,6 +893,29 @@ fn safe_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mac_paths_preserve_spaces_and_resolve_from_the_right_folder() {
+        let directory = "/Users/guest/Project Files";
+        assert_eq!(
+            browse_path(directory, "../Desktop").unwrap(),
+            "/Users/guest/Project Files/../Desktop"
+        );
+        assert_eq!(
+            browse_path(directory, "~/Downloads").unwrap(),
+            "./Downloads"
+        );
+        assert_eq!(
+            browse_path(directory, "/Volumes/My Disk").unwrap(),
+            "/Volumes/My Disk"
+        );
+        assert_eq!(browse_path("/", "Users").unwrap(), "/Users");
+        assert!(browse_path(directory, "").is_err());
+
+        let parts = path_parts(directory);
+        let paths: Vec<_> = parts.iter().map(|part| part.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/Users", "/Users/guest", directory]);
+    }
+
     #[test]
     fn remote_file_names_cannot_prefill_windows_device_names_or_streams() {
         assert_eq!(safe_name("CON.txt"), "_CON.txt");

@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 use maccanvas::clipboard::{Content, native};
 use windows::{
     Win32::{

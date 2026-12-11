@@ -34,5 +34,7 @@ pub mod render;
 pub mod session;
 pub mod streaming;
 pub mod telemetry;
+#[cfg_attr(unix, path = "theme_unix.rs")]
 pub mod theme;
+#[cfg(windows)]
 pub mod updates;

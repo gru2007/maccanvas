@@ -1,6 +1,8 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { GlassTheme, GlassPanel, Button, CheckBox } from "glass.slint";
 
+export struct FilePathPart { label: string, path: string }
+
 export struct FileRow { name: string, detail: string, directory: bool, regular: bool }
 
 export component HostKeyCheck inherits GlassPanel {
@@ -43,6 +45,9 @@ export component SshSharingOverlay inherits Rectangle {
     in property <string> key-algorithm;
     in property <string> key-command;
     in-out property <string> path;
+    in property <[FilePathPart]> path-parts;
+    in property <bool> drop-hover;
+    in property <int> queued;
     in-out property <string> upload-name;
     in property <[FileRow]> entries;
     in property <string> status;
@@ -54,6 +59,8 @@ export component SshSharingOverlay inherits Rectangle {
     callback disconnect();
     callback approve(bool);
     callback browse();
+    callback navigate(string);
+    callback copy-path(int);
     callback up();
     callback entry(int);
     callback upload();
@@ -116,10 +123,30 @@ export component SshSharingOverlay inherits Rectangle {
                 if root.connected && !root.key-pending : VerticalLayout {
                     spacing: 10px;
                     HorizontalLayout {
-                        Button { text: "Up"; enabled: !root.busy && root.directory-ready; clicked => { root.up(); } }
-                        LineEdit { text <=> root.path; enabled: !root.busy; accessible-label: "Mac folder"; accepted => { root.browse(); } }
+                        Button { text: "Up"; enabled: !root.busy && root.directory-ready && root.path-parts.length > 1; clicked => { root.up(); } }
+                        LineEdit { text <=> root.path; placeholder-text: "Mac folder path"; enabled: !root.busy; accessible-label: "Mac folder"; accepted => { root.browse(); } }
                         Button { text: "Go"; enabled: !root.busy; clicked => { root.browse(); } }
                         Button { text: "Disconnect SSH"; enabled: !root.busy; clicked => { root.disconnect(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "Home"; accessible-label: "Open SSH home folder"; enabled: !root.busy; clicked => { root.navigate("~"); } }
+                        ScrollView {
+                            min-width: 80px; horizontal-stretch: 1;
+                            height: 45px;
+                            vertical-scrollbar-policy: always-off;
+                            horizontal-scrollbar-policy: as-needed;
+                            content-width: max(self.visible-width, crumbs.preferred-width);
+                            crumbs := HorizontalLayout {
+                                spacing: 4px; alignment: start;
+                                for part in root.path-parts : Button {
+                                    text: part.label; enabled: !root.busy;
+                                    accessible-label: "Open " + part.path;
+                                    clicked => { root.navigate(part.path); }
+                                }
+                            }
+                        }
+                        Button { text: "Copy path"; enabled: root.directory-ready; clicked => { root.copy-path(-1); } }
                     }
                     ScrollView {
                         preferred-height: 220px; min-height: 100px; max-height: 220px; vertical-stretch: 0;
@@ -138,6 +165,10 @@ export component SshSharingOverlay inherits Rectangle {
                                     }
                                     VerticalLayout {
                                         alignment: center; horizontal-stretch: 0;
+                                        Button { text: "Copy path"; accessible-label: "Copy path for " + file.name; vertical-stretch: 0; clicked => { root.copy-path(index); } }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center; horizontal-stretch: 0;
                                         Button { preferred-width: 100px; vertical-stretch: 0; text: file.directory ? "Open" : (file.regular ? "Receive" : "Not a file"); accessible-label: (file.directory ? "Open " : "Receive ") + file.name; enabled: !root.busy && (file.directory || file.regular); clicked => { root.entry(index); } }
                                     }
                                 }
@@ -148,13 +179,24 @@ export component SshSharingOverlay inherits Rectangle {
                         LineEdit { text <=> root.upload-name; placeholder-text: "Optional new file name on the Mac"; enabled: !root.busy && root.directory-ready; accessible-label: "Upload file name"; }
                         Button { text: "Send a file..."; primary: true; enabled: !root.busy && root.directory-ready; clicked => { root.upload(); } }
                     }
-                    Text { text: "Single files only. Existing files are never replaced. Uploads are verified by reading them back before the final file is created."; color: GlassTheme.muted; wrap: word-wrap; font-size: 11px; }
+                    Rectangle {
+                        height: 42px;
+                        border-width: 1px; border-radius: 10px;
+                        border-color: root.drop-hover && !root.busy && root.directory-ready ? GlassTheme.accent : GlassTheme.edge;
+                        Text {
+                            text: root.busy ? "Wait for the current operation to finish"
+                                : root.directory-ready ? "Drop local files onto the Files panel to upload to this folder"
+                                : "Open a Mac folder to upload files";
+                            color: GlassTheme.muted; font-size: 12px;
+                            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+                        }
+                    }
                 }
                     if root.connected && root.busy : VerticalLayout {
                         spacing: 6px;
                         Rectangle { height: 4px; background: GlassTheme.edge; border-radius: 2px; Rectangle { width: parent.width * root.progress; background: GlassTheme.accent; border-radius: 2px; } }
                         HorizontalLayout {
-                            Text { text: root.progress-label; color: GlassTheme.ink; font-size: 12px; wrap: word-wrap; }
+                            Text { text: root.progress-label + (root.queued > 0 ? "  ·  " + root.queued + " queued" : ""); color: GlassTheme.ink; font-size: 12px; wrap: word-wrap; }
                             Button { text: "Cancel operation"; clicked => { root.cancel(); } }
                         }
                     }

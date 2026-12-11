@@ -243,6 +243,7 @@ impl Srtp {
         }
     }
 
+    #[cfg(windows)]
     pub fn audio(blob: &[u8; 46]) -> Self {
         Self {
             keys: Keys::new(blob, 0),

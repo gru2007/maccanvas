@@ -1,9 +1,15 @@
+#[cfg(windows)]
 pub(crate) mod windows;
+#[cfg(windows)]
+use self::windows as platform;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use self::unix as platform;
 
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    os::windows::fs::OpenOptionsExt,
+    fs::{self, File},
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -70,7 +76,7 @@ struct Record {
     attributes: Value,
     timestamp: String,
     elapsed_ns: String,
-    thread_id: u32,
+    thread_id: u64,
     thread_name: Option<String>,
 }
 
@@ -94,7 +100,7 @@ fn now() -> String {
 pub fn default_directory() -> Result<PathBuf> {
     dirs::home_dir()
         .map(|path| path.join(".maccanvas"))
-        .ok_or_else(|| Error::Audit("Windows did not return a home directory".into()))
+        .ok_or_else(|| Error::Audit("No home directory is available".into()))
 }
 
 fn set_failure(health: &Mutex<Option<String>>, error: &str) {
@@ -108,7 +114,7 @@ fn set_failure(health: &Mutex<Option<String>>, error: &str) {
 impl Audit {
     pub fn start(directory: PathBuf) -> Result<Guard> {
         let instance = Uuid::new_v4().simple().to_string();
-        let resource = windows::resource(&instance);
+        let resource = platform::resource(&instance);
         Self::start_with(directory, instance, resource, MAX_FILE)
     }
 
@@ -307,7 +313,7 @@ impl Scope {
             attributes,
             timestamp: now(),
             elapsed_ns: self.audit.0.started.elapsed().as_nanos().to_string(),
-            thread_id: unsafe { ::windows::Win32::System::Threading::GetCurrentThreadId() },
+            thread_id: platform::thread_id(),
             thread_name: thread::current().name().map(str::to_owned),
         });
         let (done, completion) = mpsc::sync_channel(1);
@@ -347,8 +353,8 @@ impl Scope {
 
 struct Store {
     directory: PathBuf,
-    sid: String,
-    lock: windows::LockFile,
+    owner: platform::Owner,
+    lock: platform::LockFile,
     resource: Value,
     sequence: u64,
     previous: String,
@@ -358,12 +364,12 @@ struct Store {
 impl Store {
     fn new(directory: PathBuf, resource: Value, limit: u64) -> Result<Self> {
         fs::create_dir_all(&directory)?;
-        let sid = windows::current_sid()?;
-        windows::protect(&directory, &sid, true)?;
-        let lock = windows::LockFile::open(&directory, &sid)?;
+        let owner = platform::current_owner()?;
+        platform::protect(&directory, &owner, true)?;
+        let lock = platform::LockFile::open(&directory, &owner)?;
         Ok(Self {
             directory,
-            sid,
+            owner,
             lock,
             resource,
             sequence: 0,
@@ -392,13 +398,13 @@ impl Store {
         let mut recovery = None;
         let size = match fs::symlink_metadata(&path) {
             Ok(metadata) => {
-                windows::reject_reparse(&path)?;
+                platform::reject_reparse(&path)?;
                 metadata.len()
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
             Err(error) => return Err(error.into()),
         };
-        if size != 0 && windows::incomplete_tail(&path)? {
+        if size != 0 && platform::incomplete_tail(&path)? {
             recovery = Some(archive(&path, "partial")?);
         }
         let mut value = json!({
@@ -420,7 +426,7 @@ impl Store {
             value["log"]["incomplete_file.preserved_as"] = json!(recovered);
             value["log"]["incomplete_file.size"] = json!(size);
         }
-        let mut removed = prune(&self.directory, &self.sid)?;
+        let mut removed = prune(&self.directory, &self.owner)?;
         if !removed.is_empty() {
             value["log"]["retention.removed_files"] = json!(removed);
         }
@@ -431,7 +437,7 @@ impl Store {
             value["log"]["rotation.previous_file"] = json!(rotated);
             value["log"]["rotation.previous_size"] = json!(size);
             value["log"]["file.offset"] = json!(0);
-            removed.extend(prune(&self.directory, &self.sid)?);
+            removed.extend(prune(&self.directory, &self.owner)?);
             if !removed.is_empty() {
                 value["log"]["retention.removed_files"] = json!(removed);
             }
@@ -442,18 +448,32 @@ impl Store {
                 "A single record exceeds the audit file-size limit".into(),
             ));
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .custom_flags(::windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(&path)?;
-        windows::protect(&path, &self.sid, false)?;
+        let mut file = platform::open_log(&path, &self.owner)?;
         file.write_all(&line)?;
         file.sync_all()?;
         self.sequence += 1;
         self.previous = hash;
         Ok(())
     }
+}
+
+fn hash_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
+    if file.metadata()?.len() > 256 * 1024 * 1024 {
+        return Err(Error::Audit(
+            "Executable is larger than the 256 MiB evidence limit".into(),
+        ));
+    }
+    let mut digest = Sha256::new();
+    let mut bytes = [0_u8; 64 * 1024];
+    loop {
+        let size = file.read(&mut bytes)?;
+        if size == 0 {
+            break;
+        }
+        digest.update(&bytes[..size]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn encode_record(value: &Value) -> Result<(Vec<u8>, String)> {
@@ -483,7 +503,7 @@ fn archive(path: &Path, extension: &str) -> Result<String> {
     Ok(name)
 }
 
-fn prune(directory: &Path, sid: &str) -> Result<Vec<String>> {
+fn prune(directory: &Path, owner: &platform::Owner) -> Result<Vec<String>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -498,10 +518,10 @@ fn prune(directory: &Path, sid: &str) -> Result<Vec<String>> {
                     && chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%S%.9fZ").is_ok()
             });
         if owned {
-            windows::reject_reparse(&entry.path())?;
+            platform::reject_reparse(&entry.path())?;
             let metadata = entry.metadata()?;
             if metadata.is_file() {
-                windows::protect(&entry.path(), sid, false)?;
+                platform::protect(&entry.path(), owner, false)?;
                 files.push((metadata.modified()?, name, entry.path()));
             }
         }
@@ -868,9 +888,10 @@ mod tests {
 
     #[test]
     fn own_process_evidence_has_parent_and_identity_without_command_lines() {
-        let resource = windows::resource("test-instance");
+        let resource = platform::resource("test-instance");
         assert_eq!(resource["process.pid"], std::process::id());
         assert!(resource["process.parent_pid"].as_u64().is_some());
+        #[cfg(windows)]
         assert!(
             resource["user.id"]
                 .as_str()

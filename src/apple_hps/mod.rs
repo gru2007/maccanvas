@@ -1,5 +1,10 @@
 //! Native Apple High Performance transport, ported from iShareScreen (AGPL-3.0-or-later).
+#[cfg(windows)]
+use crate::audio::Status as AudioStatus;
+#[cfg(windows)]
+use std::path::PathBuf;
 mod archive;
+#[cfg(windows)]
 mod audio;
 mod bplist;
 mod control;
@@ -17,7 +22,6 @@ mod tests;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     net::{SocketAddr, TcpStream, UdpSocket},
-    path::PathBuf,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -27,7 +31,7 @@ use socket2::SockRef;
 use zeroize::Zeroizing;
 
 use crate::{
-    audio::{Settings as AudioSettings, Status as AudioStatus},
+    audio::Settings as AudioSettings,
     audit::{Level, Scope},
     auth::Credentials,
     error::{Error, Result},
@@ -48,6 +52,7 @@ pub const COUNTER_ENCODING: i32 = -26_500;
 
 pub enum Frame {
     Software(Framebuffer),
+    #[cfg(windows)]
     Gpu(Arc<crate::render::gpu::nvdec::Frame>),
 }
 
@@ -55,6 +60,7 @@ impl Frame {
     pub fn size(&self) -> Extent {
         match self {
             Self::Software(frame) => frame.size,
+            #[cfg(windows)]
             Self::Gpu(frame) => frame.size,
         }
     }
@@ -178,9 +184,12 @@ impl VideoWatchdog {
 
 pub struct Client {
     pub info: ServerInfo,
+    #[cfg(windows)]
     audio: Option<audio::Service>,
+    #[cfg(windows)]
     audio_pending: VecDeque<AudioStatus>,
     audio_settings: AudioSettings,
+    #[cfg(windows)]
     converter: Option<PathBuf>,
     channel: Channel,
     control_socket: UdpSocket,
@@ -193,6 +202,7 @@ pub struct Client {
     feedback: Srtcp,
     heartbeat: SrtpSender,
     decoder: native_hevc::Decoder,
+    #[cfg(windows)]
     hardware: Option<crate::render::gpu::Decoder>,
     assembler: Assembler,
     counters: Arc<Counters>,
@@ -278,7 +288,7 @@ impl Client {
         settings: StreamSettings,
         scope: Scope,
         audio_settings: AudioSettings,
-        prefer_hardware: bool,
+        #[cfg_attr(unix, allow(unused_variables))] prefer_hardware: bool,
     ) -> Result<Self> {
         settings.validate()?;
         if !settings.encoding.is_hevc() {
@@ -340,7 +350,9 @@ impl Client {
             }),
         )?;
         audio_settings.validate()?;
+        #[cfg(windows)]
         let mut audio_pending = VecDeque::new();
+        #[cfg(windows)]
         let converter = match crate::audio::codec_available() {
             Ok(path) => {
                 if path.is_none() {
@@ -360,7 +372,11 @@ impl Client {
                 None
             }
         };
-        let offers = Offers::new(converter.is_some(), settings.hevc_bitrate_bps)?;
+        #[cfg(windows)]
+        let audio_enabled = converter.is_some();
+        #[cfg(unix)]
+        let audio_enabled = false;
+        let offers = Offers::new(audio_enabled, settings.hevc_bitrate_bps)?;
         let configuration = offers.configuration(sixty_fps)?;
         scope.critical("media.hevc.offer.requested",Level::Info,json!({"media.codec.name":"hevc","media.tiles_per_frame":1,"media.requested_fps":if sixty_fps{60}else{30},"media.bitrate.requested_bps":settings.hevc_bitrate_bps}))?;
         let mut early = VecDeque::new();
@@ -422,7 +438,9 @@ impl Client {
         let feedback = Srtcp::new(&offers.video_send);
         let heartbeat = SrtpSender::new(&offers.audio_send, offers.audio_ssrc);
         let decoder = native_hevc::Decoder::new().map_err(failed)?;
+        #[cfg(windows)]
         let mut hardware = None;
+        #[cfg(windows)]
         if prefer_hardware && crate::render::gpu::hardware_enabled()? {
             match crate::render::gpu::candidates() {
                 Ok(candidates) => {
@@ -447,11 +465,14 @@ impl Client {
             }
         }
         let now = Instant::now();
-        let mut client = Self {
+        let client = Self {
             info,
+            #[cfg(windows)]
             audio: None,
+            #[cfg(windows)]
             audio_pending,
             audio_settings,
+            #[cfg(windows)]
             converter,
             channel,
             control_socket,
@@ -464,6 +485,7 @@ impl Client {
             feedback,
             heartbeat,
             decoder,
+            #[cfg(windows)]
             hardware,
             assembler: Assembler::new(),
             counters,
@@ -498,10 +520,16 @@ impl Client {
             authenticated: 0,
             nal_types: HashMap::new(),
         };
-        client.start_audio()?;
+        #[cfg(windows)]
+        let client = {
+            let mut client = client;
+            client.start_audio()?;
+            client
+        };
         Ok(client)
     }
 
+    #[cfg(windows)]
     fn start_audio(&mut self) -> Result<()> {
         self.audio.take();
         let Some(converter) = &self.converter else {
@@ -533,6 +561,7 @@ impl Client {
         Ok(())
     }
 
+    #[cfg(windows)]
     pub fn audio_status(&mut self) -> Result<Option<AudioStatus>> {
         if let Some(status) = self.audio_pending.pop_front() {
             return Ok(Some(status));
@@ -562,6 +591,7 @@ impl Client {
             Command::Audio(settings) => {
                 settings.validate()?;
                 self.audio_settings = settings;
+                #[cfg(windows)]
                 if let Some(service) = &self.audio
                     && let Err(error) = service.configure(settings)
                 {
@@ -627,6 +657,7 @@ impl Client {
             json!({"media.recovery.reason":reason}),
         )?;
         self.decoder = native_hevc::Decoder::new().map_err(failed)?;
+        #[cfg(windows)]
         if let Some(hardware) = self.hardware.as_mut()
             && let Err(error) = hardware.reset()
         {
@@ -691,8 +722,13 @@ impl Client {
         self.scope.critical("media.hevc.offer.renegotiated",Level::Info,json!({
             "media.codec.requested":"hevc","media.codec.observed":"h264","media.proposal.bank":123,
         }))?;
+        #[cfg(windows)]
         self.audio.take();
-        self.offers = Offers::with_bank(true, self.converter.is_some(), self.hevc_bitrate_bps)?;
+        #[cfg(windows)]
+        let audio_enabled = self.converter.is_some();
+        #[cfg(unix)]
+        let audio_enabled = false;
+        self.offers = Offers::with_bank(true, audio_enabled, self.hevc_bitrate_bps)?;
         self.configuration = self.offers.configuration(self.fps_ceiling == 60)?;
         self.receiver = Srtp::new(&self.offers.video_receive);
         self.feedback = Srtcp::new(&self.offers.video_send);
@@ -709,10 +745,13 @@ impl Client {
         self.alternate_bank = true;
         self.video_started = now;
         self.channel.send(&self.configuration)?;
-        self.start_audio()
+        #[cfg(windows)]
+        self.start_audio()?;
+        Ok(())
     }
 
     fn decode_video(&mut self, unit: &rtp::Unit) -> Result<Vec<Frame>> {
+        #[cfg(windows)]
         if let Some(hardware) = self.hardware.as_mut() {
             match hardware.push(&unit.annex_b, unit.timestamp) {
                 Ok(frames) => return Ok(frames.into_iter().map(Frame::Gpu).collect()),
@@ -825,7 +864,11 @@ impl Client {
             }
             units.extend(self.assembler.ready(Instant::now())?);
         }
-        if self.audio.as_ref().is_none_or(|audio| !audio.receiving()) {
+        #[cfg(windows)]
+        let audio_receiving = self.audio.as_ref().is_some_and(audio::Service::receiving);
+        #[cfg(unix)]
+        let audio_receiving = false;
+        if !audio_receiving {
             for _ in 0..128 {
                 match self.control_socket.recv_from(&mut buffer) {
                     Ok((length, peer)) if peer == self.control_peer => {
@@ -959,6 +1002,7 @@ impl Client {
                         self.counters
                             .encoding
                             .store(COUNTER_ENCODING, Ordering::Relaxed);
+                        #[cfg(windows)]
                         self.counters.decoder.store(
                             if matches!(&frame, Frame::Gpu(_)) {
                                 self.hardware

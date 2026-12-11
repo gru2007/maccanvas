@@ -1,6 +1,9 @@
+#[cfg(windows)]
 mod codec;
+#[cfg(windows)]
 mod playback;
 
+#[cfg(windows)]
 use std::{
     sync::{
         Arc, Condvar, Mutex,
@@ -11,20 +14,27 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use serde_json::json;
+#[cfg(windows)]
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{
-    audit::{self, Level, Scope},
-    error::{Error, Result},
-};
+#[cfg(windows)]
+use crate::audit::{self, Level, Scope};
+use crate::error::{Error, Result};
 
+#[cfg(windows)]
 pub(crate) use codec::{Decoder, DecoderControl};
+#[cfg(windows)]
 pub use codec::{codec_available, install_codec};
 
+#[cfg(windows)]
 pub const SAMPLE_RATE: u32 = 48_000;
+#[cfg(windows)]
 pub const CHANNELS: usize = 2;
+#[cfg(windows)]
 const CAPACITY: usize = SAMPLE_RATE as usize * CHANNELS * 120 / 1000;
+#[cfg(windows)]
 const MAX_RENDER_FRAMES: usize = SAMPLE_RATE as usize / 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,10 +72,12 @@ pub enum Status {
     Unavailable(String),
 }
 
+#[cfg(windows)]
 pub struct Pcm {
     pub samples: Zeroizing<Vec<i16>>,
 }
 
+#[cfg(windows)]
 pub(crate) fn failed(message: impl std::fmt::Display) -> Error {
     Error::Audio {
         code: None,
@@ -73,6 +85,7 @@ pub(crate) fn failed(message: impl std::fmt::Display) -> Error {
     }
 }
 
+#[cfg(windows)]
 fn device_error(error: wasapi::WasapiError) -> Error {
     let code = match &error {
         wasapi::WasapiError::Windows(error) | wasapi::WasapiError::RegisterNotifications(error) => {
@@ -86,11 +99,13 @@ fn device_error(error: wasapi::WasapiError) -> Error {
     }
 }
 
+#[cfg(windows)]
 struct Block {
     bytes: Zeroizing<Vec<u8>>,
     source_frames: u32,
 }
 
+#[cfg(windows)]
 struct Buffer {
     samples: Zeroizing<Vec<f32>>,
     read: usize,
@@ -102,6 +117,7 @@ struct Buffer {
     underrun: u64,
 }
 
+#[cfg(windows)]
 impl Buffer {
     fn new(settings: Settings) -> Self {
         Self {
@@ -187,6 +203,7 @@ impl Buffer {
     }
 }
 
+#[cfg(windows)]
 struct Shared {
     buffer: Mutex<Buffer>,
     changed: Condvar,
@@ -196,9 +213,11 @@ struct Shared {
     failed: AtomicBool,
 }
 
+#[cfg(windows)]
 #[derive(Clone)]
 pub(crate) struct Publisher(Arc<Shared>);
 
+#[cfg(windows)]
 impl Publisher {
     pub fn push(&self, pcm: &Pcm) -> Result<()> {
         self.0
@@ -220,12 +239,14 @@ impl Publisher {
     }
 }
 
+#[cfg(windows)]
 pub(crate) struct Playback {
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
     scope: Scope,
 }
 
+#[cfg(windows)]
 pub(crate) struct Statistics {
     pub buffered_frames: u64,
     pub dropped_frames: u64,
@@ -233,6 +254,7 @@ pub(crate) struct Statistics {
     pub rendered_frames: u64,
 }
 
+#[cfg(windows)]
 impl Playback {
     pub fn start(settings: Settings, scope: Scope, status: Sender<Status>) -> Result<Self> {
         settings.validate()?;
@@ -329,6 +351,7 @@ impl Playback {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Playback {
     fn drop(&mut self) {
         if let Err(error) = self.close() {
@@ -337,6 +360,7 @@ impl Drop for Playback {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn report_failure(scope: &Scope, status: &Sender<Status>, error: &Error) {
     if let Err(log_error) = scope.critical(
         "media.audio.failed",
@@ -350,7 +374,7 @@ pub(crate) fn report_failure(scope: &Scope, status: &Sender<Status>, error: &Err
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
