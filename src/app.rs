@@ -852,7 +852,7 @@ fn paste_local(app: &App, state: &mut State, explicit: bool) -> Result<()> {
         state.clipboard.sent(sequence);
         app.set_clipboard_status("Local → Mac · Sending clipboard…".into());
     } else {
-        app.set_clipboard_status("Mac clipboard already has this content".into());
+        app.set_clipboard_status("Pasting on Mac · No new local data sent".into());
     }
     Ok(())
 }

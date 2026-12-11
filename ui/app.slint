@@ -715,7 +715,7 @@ export component App inherits Window {
     }
 
     if root.clipboard-open && !root.clipboard-over-ssh : HighPerformanceClipboardOverlay {
-        activity: root.clipboard-status; local-platform: root.local-platform;
+        activity: root.clipboard-status;
         rich-text: root.windows-features;
         shared <=> root.clipboard-shared;
         ctrl-as-command: root.ctrl-as-command;

@@ -63,7 +63,7 @@ export component ClipboardOverlay inherits Rectangle {
                 }
                 if !root.key-pending : VerticalLayout {
                     spacing: 12px;
-                    CheckBox { text: "Share plain text over VNC"; checked <=> root.shared; toggled => { root.changed(); } }
+                    CheckBox { text: "Share plain text over VNC (unencrypted)"; checked <=> root.shared; toggled => { root.changed(); } }
                     Text { text: root.mode; color: GlassTheme.muted; font-size: 12px; wrap: word-wrap; }
                     Text { text: "Mac copies apply while the remote desktop has focus. Local text is sent when you paste."; color: GlassTheme.muted; font-size: 12px; wrap: word-wrap; }
                     if root.activity != "" : Text { text: root.activity; color: GlassTheme.accent; font-size: 12px; wrap: word-wrap; }
@@ -105,7 +105,6 @@ export component ClipboardOverlay inherits Rectangle {
 export component HighPerformanceClipboardOverlay inherits Rectangle {
     in-out property <bool> shared;
     in property <string> activity;
-    in property <string> local-platform: "Windows";
     in property <bool> ctrl-as-command: true;
     in property <bool> rich-text: true;
     callback changed();

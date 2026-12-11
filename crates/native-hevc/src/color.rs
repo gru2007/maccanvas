@@ -1,5 +1,6 @@
 use crate::{DecodedFrame, Error, Result, ffi, validate_dimensions};
 
+#[cfg(target_arch = "x86_64")]
 mod sse2;
 
 struct Plane<'a> {
@@ -99,16 +100,13 @@ pub fn copy_frame(image: &ffi::Image) -> Result<DecodedFrame> {
 }
 
 fn convert_row(y: &[u8], cb: &[u8], cr: &[u8], rgba: &mut [u8], shift: usize, matrix: &Matrix) {
+    #[cfg(target_arch = "x86_64")]
     if shift == 0 && matrix.y_offset == 0 {
         sse2::full_range_444(y, cb, cr, rgba);
-    } else {
-        for (column, pixel) in rgba.chunks_exact_mut(4).enumerate() {
-            pixel.copy_from_slice(&matrix.pixel(
-                y[column],
-                cb[column >> shift],
-                cr[column >> shift],
-            ));
-        }
+        return;
+    }
+    for (column, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        pixel.copy_from_slice(&matrix.pixel(y[column], cb[column >> shift], cr[column >> shift]));
     }
 }
 
@@ -186,6 +184,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn sse2_matches_scalar_and_reference_for_all_chroma_pairs() {
         let cr: Vec<u8> = (0..=255).collect();
@@ -204,6 +203,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn sse2_handles_unaligned_rows_scalar_tails_and_exact_output_bounds() {
         for width in [
@@ -228,7 +228,13 @@ mod tests {
         let y: Vec<u8> = (0..34).map(|i| (i * 43) as u8).collect();
         let cb: Vec<u8> = (0..34).map(|i| (i * 73) as u8).collect();
         let cr: Vec<u8> = (0..34).map(|i| (i * 103) as u8).collect();
-        for (shift, full_range) in [(0, false), (1, false), (1, true)] {
+        for (shift, full_range) in [
+            (0, false),
+            (1, false),
+            (1, true),
+            #[cfg(not(target_arch = "x86_64"))]
+            (0, true),
+        ] {
             let matrix = Matrix::new(full_range);
             let mut output = vec![0; y.len() * 4];
             convert_row(&y, &cb, &cr, &mut output, shift, &matrix);

@@ -28,10 +28,7 @@ use super::crypto::{Records, SrtpSender};
 
 static PEER_TEST: Mutex<()> = Mutex::new(());
 
-const SAMPLE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "\\crates\\native-hevc\\tests\\data\\pattern444.hevc"
-));
+const SAMPLE: &[u8] = include_bytes!("../../crates/native-hevc/tests/data/pattern444.hevc");
 
 const CLIP_RTF: &[u8] = b"{\\rtf1\\ansi \\b Styled clipboard fixture\\b0 }";
 

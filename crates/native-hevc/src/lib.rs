@@ -1,4 +1,4 @@
-//! Statically linked, 8-bit HEVC decoding for Windows x64 with the static MSVC CRT.
+//! Statically linked 8-bit HEVC decoding. Windows x64 uses the static MSVC CRT.
 //!
 //! [`Decoder::push`] accepts complete Annex-B access units (one or more complete
 //! pictures, or just parameter sets). Fragmented NALs/pictures must be assembled
@@ -6,8 +6,8 @@
 //! Output is display-ordered RGBA8, with alpha 255 and a BT.709 matrix. Full-range
 //! input is used directly; limited-range VUI input is expanded to full range.
 //! Chroma is nearest-neighbor upsampled for 4:2:0; 4:4:4 is not subsampled.
-//! Full-range 4:4:4 uses mandatory x64 SSE2 with at most one RGB level of rounding
-//! difference from scalar BT.709; limited-range and subsampled formats stay scalar.
+//! On x64, full-range 4:4:4 uses SSE2 with at most one RGB level of rounding
+//! difference from scalar BT.709. Other architectures use scalar conversion.
 //!
 //! Delayed pictures may remain pending until subsequent pushes or [`Decoder::flush`].
 //! A fatal native failure poisons the decoder, rather than returning an empty
