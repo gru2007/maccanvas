@@ -491,7 +491,7 @@ pub(super) fn wire(app: &App, state: Rc<RefCell<State>>) {
     let copying_path = state.clone();
     app.on_files_copy_path(move |index| {
         let Some(app) = weak.upgrade() else { return };
-        let result = (|| {
+        let result: Result<()> = (|| {
             let state = copying_path.borrow();
             let directory = &state.files.directory;
             let path = if index < 0 {
