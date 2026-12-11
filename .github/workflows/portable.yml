@@ -53,7 +53,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          cargo install cargo-about --locked --version 0.9.3
+          cargo install cargo-about --locked --version 0.9.3 --features cli
           cargo about generate scripts/licenses.hbs --target "$TARGET" --locked --fail --output-file "$RUNNER_TEMP/THIRD_PARTY_NOTICES.txt"
           cat licenses/ISHARESCREEN-NOTICE.txt crates/native-hevc/DISTRIBUTION-NOTICES.txt >> "$RUNNER_TEMP/THIRD_PARTY_NOTICES.txt"
       - name: Build and package the viewer

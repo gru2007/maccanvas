@@ -12,6 +12,10 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   portable:
     uses: ./.github/workflows/portable.yml
