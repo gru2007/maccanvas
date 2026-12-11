@@ -116,10 +116,12 @@ jobs:
             '.\dist-portable\MacCanvas-macos-arm64.zip',
             '.\dist-portable\MacCanvas-macos-x64.zip'
           )
-          foreach ($package in $packages) {
+          $checksums = foreach ($package in $packages) {
             $checksum = (Get-FileHash -LiteralPath $package -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-            "$checksum  $(Split-Path -Leaf $package)" | Add-Content -LiteralPath .\dist-portable\SHA256SUMS-portable.txt -Encoding ascii
+            "$checksum  $(Split-Path -Leaf $package)"
           }
+          $checksumPath = Join-Path $env:GITHUB_WORKSPACE 'dist-portable/SHA256SUMS-portable.txt'
+          [IO.File]::WriteAllText($checksumPath, ($checksums -join "`n") + "`n", [Text.Encoding]::ASCII)
           gh release create $env:RELEASE_TAG --verify-tag --draft --title "MacCanvas $env:RELEASE_TAG" --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release upload $env:RELEASE_TAG .\dist\MacCanvas-windows-x64.exe .\dist\MacCanvas-audio-windows-x64.exe .\dist\MacCanvas-audio-NOTICES.txt .\dist\SHA256SUMS.txt .\dist\install.ps1 @packages .\dist-portable\SHA256SUMS-portable.txt

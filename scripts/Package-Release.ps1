@@ -101,7 +101,14 @@ $null = [IO.Directory]::CreateDirectory($dist)
 $destination = Join-Path $dist 'MacCanvas-windows-x64.exe'
 Copy-Item -LiteralPath $exe -Destination $destination
 Copy-Item -LiteralPath $audio -Destination (Join-Path $dist $codec.asset)
-Copy-Item -LiteralPath (Join-Path $root 'install.ps1') -Destination $dist
+$repository = $env:MACCANVAS_RELEASE_REPOSITORY
+if (-not $repository) { $repository = 'false00/maccanvas' }
+if ($repository -cnotmatch '^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$') {
+    throw 'The Windows installer requires a valid GitHub release repository.'
+}
+$installer = [IO.File]::ReadAllText((Join-Path $root 'install.ps1'))
+$installer = $installer.Replace('false00/maccanvas', $repository)
+[IO.File]::WriteAllText((Join-Path $dist 'install.ps1'), $installer, [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $dist 'MacCanvas-audio-NOTICES.txt'), $audioNotices, [Text.UTF8Encoding]::new($false))
 $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), "$hash  MacCanvas-windows-x64.exe`n$($codec.sha256)  $($codec.asset)`n", [Text.UTF8Encoding]::new($false))

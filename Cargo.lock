@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "maccanvas"
-version = "0.5.13"
+version = "0.5.14"
 dependencies = [
  "aes 0.8.4",
  "arboard",
