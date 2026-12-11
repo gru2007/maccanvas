@@ -205,18 +205,25 @@ fn encrypted_apple_file_drag_round_trips() {
     encrypted_apple_peer(false, 0, true, false);
 }
 
+// macOS only assigns 127.0.0.1 to lo0 by default.
+const PEER_ADDRESS: &str = if cfg!(target_os = "macos") {
+    "127.0.0.1"
+} else {
+    "127.0.0.2"
+};
+
 fn bind_loopback_peer() -> (TcpListener, UdpSocket, UdpSocket, u16) {
     let mut last_error = None;
     for _ in 0..128 {
-        let control = UdpSocket::bind(("127.0.0.2", 0)).unwrap();
+        let control = UdpSocket::bind((PEER_ADDRESS, 0)).unwrap();
         let port = control.local_addr().unwrap().port();
         let Some(video_port) = port.checked_add(1) else {
             continue;
         };
         // Let Windows select a usable UDP port. The TCP ephemeral allocator
         // can select ports from a range Windows has reserved for UDP.
-        match UdpSocket::bind(("127.0.0.2", video_port)).and_then(|video| {
-            TcpListener::bind(("127.0.0.2", port)).map(|listener| (listener, video))
+        match UdpSocket::bind((PEER_ADDRESS, video_port)).and_then(|video| {
+            TcpListener::bind((PEER_ADDRESS, port)).map(|listener| (listener, video))
         }) {
             Ok((listener, video)) => return (listener, video, control, port),
             Err(error)
@@ -511,7 +518,7 @@ fn encrypted_apple_peer(
             profile: Profile {
                 id: Uuid::new_v4(),
                 name: "HEVC test".into(),
-                host: "127.0.0.2".into(),
+                host: PEER_ADDRESS.into(),
                 port,
                 authentication: AuthMode::MacLogin,
                 has_saved_credentials: false,
