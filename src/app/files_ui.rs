@@ -399,7 +399,7 @@ pub(super) fn wire(app: &App, state: Rc<RefCell<State>>) {
         let Some(app) = weak.upgrade() else { return; };
         let result = (|| {
             let mut state = connecting.borrow_mut();
-            if !app.get_connected() || state.updater.installing { return Err(Error::Transfer("Keep the Mac connection open while using SSH".into())); }
+            if !app.get_connected() || app.get_update_installing() { return Err(Error::Transfer("Keep the Mac connection open while using SSH".into())); }
             if state.files.client.is_some() { return Err(Error::Transfer("SSH is already connected or connecting".into())); }
             if state.files.retiring.len() >= 4 { return Err(Error::Transfer("Wait for the previous SSH connection to close".into())); }
             let profile = state.files.profile.clone().ok_or_else(|| Error::Transfer("Open Files or Clipboard from an active Mac connection".into()))?;
