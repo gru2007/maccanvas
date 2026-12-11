@@ -84,6 +84,7 @@ impl Files {
         Ok(())
     }
 
+    #[cfg(windows)]
     pub fn active(&self) -> bool {
         self.client.is_some() || !self.retiring.is_empty()
     }

@@ -23,7 +23,7 @@ pub fn thread_id() -> u64 {
     #[cfg(target_os = "macos")]
     {
         let mut id = 0;
-        unsafe { libc::pthread_threadid_np(std::ptr::null_mut(), &mut id) };
+        unsafe { libc::pthread_threadid_np(libc::pthread_self(), &mut id) };
         id
     }
 }
