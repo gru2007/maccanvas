@@ -1,7 +1,5 @@
-#[cfg(windows)]
 use crate::audit::{self, Level};
 use crate::{audit::Scope, auth::Credentials, error::Result};
-#[cfg(windows)]
 use serde_json::json;
 use uuid::Uuid;
 
@@ -50,18 +48,22 @@ pub struct AuditedConsent<'a> {
     pub window: isize,
 }
 
-#[cfg(windows)]
 impl ConsentVerifier for AuditedConsent<'_> {
     fn verify(&self) -> Result<()> {
         self.scope.critical(
             "security.consent.requested",
             Level::Info,
-            json!({"security.mechanism": "windows_hello"}),
+            json!({"security.mechanism": if cfg!(windows) { "windows_hello" } else { "saved_login" }}),
         )?;
+        #[cfg(windows)]
         let result = WindowsHello {
             window: self.window,
         }
         .verify();
+        #[cfg(unix)]
+        let result = Err(Error::Consent(
+            "Enter your Mac login manually on this platform".into(),
+        ));
         outcome(self.scope, "security.consent.completed", result)
     }
 }
@@ -70,7 +72,6 @@ pub struct AuditedVault<'a> {
     pub scope: &'a Scope,
 }
 
-#[cfg(windows)]
 fn outcome<T>(scope: &Scope, name: &'static str, result: Result<T>) -> Result<T> {
     match &result {
         Ok(_) => scope.critical(name, Level::Info, json!({"event.outcome": "success"}))?,
@@ -122,15 +123,6 @@ impl CredentialStore for AuditedVault<'_> {
             "credential.delete.completed",
             WindowsVault.delete(profile),
         )
-    }
-}
-
-#[cfg(unix)]
-impl ConsentVerifier for AuditedConsent<'_> {
-    fn verify(&self) -> Result<()> {
-        Err(Error::Consent(
-            "Enter your Mac login manually on this platform".into(),
-        ))
     }
 }
 

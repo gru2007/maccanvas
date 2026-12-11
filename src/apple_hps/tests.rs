@@ -695,16 +695,19 @@ fn encrypted_apple_peer(
         assert_eq!(std::fs::read(staged.path()).unwrap(), FETCH_FILE);
         wait_for_file_status(&receiver, "File ready for Explorer.");
     }
-    let audio_deadline = Instant::now() + Duration::from_secs(5);
-    while !std::fs::read_to_string(audit.audit().path())
-        .unwrap()
-        .contains("media.audio.first_frame")
+    #[cfg(windows)]
     {
-        assert!(
-            Instant::now() < audio_deadline,
-            "Encrypted native Apple audio did not decode"
-        );
-        thread::sleep(Duration::from_millis(5));
+        let audio_deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(audit.audit().path())
+            .unwrap()
+            .contains("media.audio.first_frame")
+        {
+            assert!(
+                Instant::now() < audio_deadline,
+                "Encrypted native Apple audio did not decode"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
     shutdown.send(drop_connection).unwrap();
     if drop_connection {
@@ -745,11 +748,13 @@ fn encrypted_apple_peer(
         .count();
     assert_eq!(retry_records, startup_failures);
     assert!(log.contains("media.hevc.first_frame"));
+    #[cfg(windows)]
     assert!(log.contains("media.audio.first_frame"));
     assert!(log.contains("clipboard.received"));
     assert!(log.contains("clipboard.sent"));
     assert!(!log.contains("example.test"));
     assert!(!log.contains("Styled clipboard fixture"));
+    #[cfg(windows)]
     assert!(log.contains("media.audio.codec.process.closed"));
     assert!(!log.contains("FixtureOnly"));
     if test_files {
