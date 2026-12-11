@@ -1,4 +1,4 @@
-name: Portable Windows release
+name: Desktop release
 
 on:
   push:
@@ -22,6 +22,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  portable:
+    uses: ./.github/workflows/portable.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref_name }}
+      release-tag: ${{ github.event.inputs.tag || github.ref_name }}
   mac-clipboard:
     runs-on: macos-15
     steps:
@@ -36,8 +43,10 @@ jobs:
           cd "$RUNNER_TEMP"
           ./native-audio-fixture stereo.aaceld
   release:
-    needs: mac-clipboard
+    needs: [mac-clipboard, portable]
     runs-on: windows-latest
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -87,6 +96,12 @@ jobs:
         run: |
           .\scripts\Package-Release.ps1 -Version $env:RELEASE_TAG
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Collect Linux and macOS packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: MacCanvas-*
+          path: dist-portable
+          merge-multiple: true
       - name: Publish immutable release assets
         shell: pwsh
         env:
@@ -96,9 +111,18 @@ jobs:
         run: |
           gh release view $env:RELEASE_TAG
           if ($LASTEXITCODE -eq 0) { throw "Release already exists; assets will not be overwritten." }
+          $packages = @(
+            '.\dist-portable\MacCanvas-linux-x64.tar.gz',
+            '.\dist-portable\MacCanvas-macos-arm64.zip',
+            '.\dist-portable\MacCanvas-macos-x64.zip'
+          )
+          foreach ($package in $packages) {
+            $checksum = (Get-FileHash -LiteralPath $package -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+            "$checksum  $(Split-Path -Leaf $package)" | Add-Content -LiteralPath .\dist-portable\SHA256SUMS-portable.txt -Encoding ascii
+          }
           gh release create $env:RELEASE_TAG --verify-tag --draft --title "MacCanvas $env:RELEASE_TAG" --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release upload $env:RELEASE_TAG .\dist\MacCanvas-windows-x64.exe .\dist\MacCanvas-audio-windows-x64.exe .\dist\MacCanvas-audio-NOTICES.txt .\dist\SHA256SUMS.txt .\dist\install.ps1
+          gh release upload $env:RELEASE_TAG .\dist\MacCanvas-windows-x64.exe .\dist\MacCanvas-audio-windows-x64.exe .\dist\MacCanvas-audio-NOTICES.txt .\dist\SHA256SUMS.txt .\dist\install.ps1 @packages .\dist-portable\SHA256SUMS-portable.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release edit $env:RELEASE_TAG --draft=false --latest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

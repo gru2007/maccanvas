@@ -28,10 +28,7 @@ use super::crypto::{Records, SrtpSender};
 
 static PEER_TEST: Mutex<()> = Mutex::new(());
 
-const SAMPLE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "\\crates\\native-hevc\\tests\\data\\pattern444.hevc"
-));
+const SAMPLE: &[u8] = include_bytes!("../../crates/native-hevc/tests/data/pattern444.hevc");
 
 const CLIP_RTF: &[u8] = b"{\\rtf1\\ansi \\b Styled clipboard fixture\\b0 }";
 
@@ -208,18 +205,25 @@ fn encrypted_apple_file_drag_round_trips() {
     encrypted_apple_peer(false, 0, true, false);
 }
 
+// macOS only assigns 127.0.0.1 to lo0 by default.
+const PEER_ADDRESS: &str = if cfg!(target_os = "macos") {
+    "127.0.0.1"
+} else {
+    "127.0.0.2"
+};
+
 fn bind_loopback_peer() -> (TcpListener, UdpSocket, UdpSocket, u16) {
     let mut last_error = None;
     for _ in 0..128 {
-        let control = UdpSocket::bind(("127.0.0.2", 0)).unwrap();
+        let control = UdpSocket::bind((PEER_ADDRESS, 0)).unwrap();
         let port = control.local_addr().unwrap().port();
         let Some(video_port) = port.checked_add(1) else {
             continue;
         };
         // Let Windows select a usable UDP port. The TCP ephemeral allocator
         // can select ports from a range Windows has reserved for UDP.
-        match UdpSocket::bind(("127.0.0.2", video_port)).and_then(|video| {
-            TcpListener::bind(("127.0.0.2", port)).map(|listener| (listener, video))
+        match UdpSocket::bind((PEER_ADDRESS, video_port)).and_then(|video| {
+            TcpListener::bind((PEER_ADDRESS, port)).map(|listener| (listener, video))
         }) {
             Ok((listener, video)) => return (listener, video, control, port),
             Err(error)
@@ -514,7 +518,7 @@ fn encrypted_apple_peer(
             profile: Profile {
                 id: Uuid::new_v4(),
                 name: "HEVC test".into(),
-                host: "127.0.0.2".into(),
+                host: PEER_ADDRESS.into(),
                 port,
                 authentication: AuthMode::MacLogin,
                 has_saved_credentials: false,
@@ -698,16 +702,19 @@ fn encrypted_apple_peer(
         assert_eq!(std::fs::read(staged.path()).unwrap(), FETCH_FILE);
         wait_for_file_status(&receiver, "File ready for Explorer.");
     }
-    let audio_deadline = Instant::now() + Duration::from_secs(5);
-    while !std::fs::read_to_string(audit.audit().path())
-        .unwrap()
-        .contains("media.audio.first_frame")
+    #[cfg(windows)]
     {
-        assert!(
-            Instant::now() < audio_deadline,
-            "Encrypted native Apple audio did not decode"
-        );
-        thread::sleep(Duration::from_millis(5));
+        let audio_deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(audit.audit().path())
+            .unwrap()
+            .contains("media.audio.first_frame")
+        {
+            assert!(
+                Instant::now() < audio_deadline,
+                "Encrypted native Apple audio did not decode"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
     shutdown.send(drop_connection).unwrap();
     if drop_connection {
@@ -748,11 +755,13 @@ fn encrypted_apple_peer(
         .count();
     assert_eq!(retry_records, startup_failures);
     assert!(log.contains("media.hevc.first_frame"));
+    #[cfg(windows)]
     assert!(log.contains("media.audio.first_frame"));
     assert!(log.contains("clipboard.received"));
     assert!(log.contains("clipboard.sent"));
     assert!(!log.contains("example.test"));
     assert!(!log.contains("Styled clipboard fixture"));
+    #[cfg(windows)]
     assert!(log.contains("media.audio.codec.process.closed"));
     assert!(!log.contains("FixtureOnly"));
     if test_files {

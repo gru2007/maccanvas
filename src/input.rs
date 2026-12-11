@@ -19,6 +19,7 @@ pub struct ScrollScale {
 }
 
 impl ScrollScale {
+    #[cfg(windows)]
     pub fn system() -> Result<Self> {
         use windows::Win32::UI::WindowsAndMessaging::{
             SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -45,6 +46,15 @@ impl ScrollScale {
         Ok(Self {
             horizontal,
             vertical,
+            pixels_per_line: 1,
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn system() -> Result<Self> {
+        Ok(Self {
+            horizontal: 3,
+            vertical: 3,
             pixels_per_line: 1,
         })
     }

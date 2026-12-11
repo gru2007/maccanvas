@@ -1,5 +1,13 @@
 fn main() {
     build_metadata();
+    println!("cargo:rerun-if-env-changed=MACCANVAS_NOTICES");
+    let notices = std::env::var_os("MACCANVAS_NOTICES").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("THIRD_PARTY_NOTICES.txt"),
+        std::path::PathBuf::from,
+    );
+    let notices = std::fs::canonicalize(notices).expect("Third-party notices are available");
+    println!("cargo:rerun-if-changed={}", notices.display());
+    println!("cargo:rustc-env=MACCANVAS_NOTICES={}", notices.display());
     build_gpu();
     println!("cargo:rerun-if-changed=assets/logo.svg");
     slint_build::compile_with_config(

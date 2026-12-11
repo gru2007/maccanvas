@@ -35,6 +35,7 @@ use crate::{
     telemetry::{Counters, Metered},
 };
 
+#[cfg(windows)]
 pub mod dialog;
 
 const CHUNK: usize = 32 * 1024;
@@ -935,7 +936,7 @@ async fn download(
     control.check()?;
     if local.exists() {
         return Err(Error::Transfer(
-            "The Windows destination already exists. Choose a new file name.".into(),
+            "The local destination already exists. Choose a new file name.".into(),
         ));
     }
     let before = sftp.lstat(remote).await?.attrs;
@@ -1023,7 +1024,7 @@ async fn upload(
     missing(sftp, &destination).await?;
     if std::fs::symlink_metadata(local)?.file_type().is_symlink() {
         return Err(Error::Transfer(
-            "Choose a regular Windows file, not a symbolic link".into(),
+            "Choose a regular local file, not a symbolic link".into(),
         ));
     }
     let mut file = File::open(local)?;
@@ -1068,9 +1069,7 @@ async fn upload(
                 break;
             }
             if offset.saturating_add(length as u64) > size {
-                return Err(Error::Transfer(
-                    "The Windows file grew during upload".into(),
-                ));
+                return Err(Error::Transfer("The local file grew during upload".into()));
             }
             sftp.write(&handle, offset, bytes[..length].to_vec())
                 .await?;
@@ -1081,7 +1080,7 @@ async fn upload(
         let after = file.metadata()?;
         if offset != size || after.len() != size || after.modified()? != before.modified()? {
             return Err(Error::Transfer(
-                "The Windows file changed during upload".into(),
+                "The local file changed during upload".into(),
             ));
         }
         if fsync {

@@ -68,8 +68,12 @@ fn unlock(handle: HGLOBAL) -> Result<()> {
     }
 }
 
-pub fn sequence() -> u32 {
+fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
+}
+
+pub fn revision() -> Result<u32> {
+    Ok(sequence())
 }
 
 pub fn foreground(owner: isize) -> bool {

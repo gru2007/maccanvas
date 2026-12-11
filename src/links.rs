@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use windows::{
     Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     core::{HSTRING, PCWSTR, w},
@@ -18,7 +19,7 @@ pub fn open_about_link(index: i32) -> Result<()> {
         4 => "https://github.com/false00/maccanvas/blob/main/LICENSE",
         _ => return Err(Error::Configuration("Unknown About link".into())),
     };
-    open(&HSTRING::from(link))
+    open(link.as_ref())
 }
 
 pub fn open_directory(path: &std::path::Path) -> Result<()> {
@@ -27,15 +28,16 @@ pub fn open_directory(path: &std::path::Path) -> Result<()> {
             "The requested log directory does not exist".into(),
         ));
     }
-    open(&HSTRING::from(path.as_os_str()))
+    open(path.as_os_str())
 }
 
-fn open(target: &HSTRING) -> Result<()> {
+#[cfg(windows)]
+fn open(target: &std::ffi::OsStr) -> Result<()> {
     let result = unsafe {
         ShellExecuteW(
             None,
             w!("open"),
-            target,
+            &HSTRING::from(target),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
@@ -45,6 +47,22 @@ fn open(target: &HSTRING) -> Result<()> {
     if code <= 32 {
         return Err(Error::Configuration(format!(
             "Windows could not open the link or folder (Shell error {code})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open(target: &std::ffi::OsStr) -> Result<()> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let status = std::process::Command::new(program).arg(target).status()?;
+    if !status.success() {
+        return Err(Error::Configuration(format!(
+            "{program} could not open the link or folder ({status})"
         )));
     }
     Ok(())

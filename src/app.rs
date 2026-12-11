@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::json;
 use slint::{
@@ -24,7 +25,6 @@ use maccanvas::{
     auth::Credentials,
     clipboard::{Content, native},
     credentials::{AuditedVault, CredentialSource, CredentialStore},
-    drag_out::{self, NativeDrag},
     error::{Error, Result},
     framebuffer::Framebuffer,
     geometry::{Extent, Viewport},
@@ -38,6 +38,11 @@ use maccanvas::{
     },
     telemetry::{self, Monitor},
     theme,
+};
+
+#[cfg(windows)]
+use maccanvas::{
+    drag_out::{self, NativeDrag},
     updates::{self, Updater},
 };
 
@@ -56,6 +61,7 @@ fn reconnect_delay(attempt: u32) -> Duration {
 struct State {
     settings: Settings,
     path: PathBuf,
+    #[cfg(windows)]
     restart_data_directory: Option<PathBuf>,
     selected: Option<usize>,
     session: Option<Session>,
@@ -77,6 +83,7 @@ struct State {
     generation: u64,
     frames: Frames,
     frame: Option<Arc<Framebuffer>>,
+    #[cfg(windows)]
     gpu_frame: Option<Arc<maccanvas::render::gpu::nvdec::Frame>>,
     gpu_renderer: bool,
     source_size: Option<Extent>,
@@ -96,6 +103,7 @@ struct State {
     frame_number: u64,
     last_displayed_frame: u64,
     theme_checked: Instant,
+    #[cfg(windows)]
     updater: Updater,
 }
 
@@ -208,7 +216,7 @@ fn model(app: &App, state: &State) {
         .map(|(_, profile)| Machine {
             name: profile.name.clone().into(),
             detail: format!("{}:{}", profile.host, profile.port).into(),
-            saved: profile.has_saved_credentials,
+            saved: cfg!(windows) && profile.has_saved_credentials,
         })
         .collect();
     app.set_machines(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -304,8 +312,8 @@ fn select(app: &App, state: &Rc<RefCell<State>>, index: Option<usize>) -> Result
         } else {
             1
         });
-        app.set_has_saved(profile.has_saved_credentials);
-        app.set_use_saved(profile.has_saved_credentials);
+        app.set_has_saved(cfg!(windows) && profile.has_saved_credentials);
+        app.set_use_saved(cfg!(windows) && profile.has_saved_credentials);
     } else {
         app.set_machine_name("".into());
         app.set_host("".into());
@@ -398,6 +406,7 @@ fn disconnect(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
 }
 
 fn tick_video(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
+    #[cfg(windows)]
     let gpu = state
         .borrow()
         .session
@@ -405,7 +414,9 @@ fn tick_video(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
         .map(Session::take_gpu_frame)
         .transpose()?
         .flatten();
+    #[cfg(windows)]
     let gpu_changed = gpu.is_some();
+    #[cfg(windows)]
     if let Some(frame) = gpu {
         let mut state = state.borrow_mut();
         let size_changed = state.source_size != Some(frame.size);
@@ -434,13 +445,18 @@ fn tick_video(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
         .lock()
         .map_err(|_| Error::Display("Frame queue is unavailable".into()))?
         .take();
+    #[cfg(unix)]
+    let gpu_changed = false;
     let changed = frame.is_some() || gpu_changed;
     if let Some(frame) = frame {
         let mut state = state.borrow_mut();
         let size_changed = state.source_size != Some(frame.size);
         app.set_remote_cursor_frame_width(frame.size.width as f32);
         state.source_size = Some(frame.size);
-        state.gpu_frame = None;
+        #[cfg(windows)]
+        {
+            state.gpu_frame = None;
+        }
         state.frame = Some(frame);
         state.frame_number += 1;
         if size_changed {
@@ -457,6 +473,10 @@ fn tick_video(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
     }
     if changed && state.borrow().frame_number == 1 {
         let state = state.borrow();
+        #[cfg(windows)]
+        let gpu_frame = state.gpu_frame.is_some();
+        #[cfg(unix)]
+        let gpu_frame = false;
         state.audit.event(
             "media.hevc.presentation.frame_ready",
             Level::Info,
@@ -464,7 +484,7 @@ fn tick_video(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
                 "media.frame.width":state.source_size.map(|size| size.width),
                 "media.frame.height":state.source_size.map(|size| size.height),
                 "media.renderer.gpu":state.gpu_renderer,
-                "media.frame.gpu":state.gpu_frame.is_some(),
+                "media.frame.gpu":gpu_frame,
                 "media.draw.width":app.get_draw_width(),
                 "media.draw.height":app.get_draw_height(),
             }),
@@ -503,7 +523,10 @@ fn close_stream(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
         let session = state.session.take();
         state.generation += 1;
         state.frame = None;
-        state.gpu_frame = None;
+        #[cfg(windows)]
+        {
+            state.gpu_frame = None;
+        }
         state.source_size = None;
         state.viewport = None;
         state.monitor = Monitor::new(Instant::now());
@@ -539,6 +562,7 @@ fn close_stream(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
     app.set_clipboard_shared(state.borrow().settings.clipboard_for(false));
     app.set_connecting(false);
     app.set_clipboard_open(false);
+    app.set_clipboard_status("".into());
     app.set_audio_open(false);
     app.set_audio_status("Audio is available with HEVC.".into());
     app.set_frame_image(slint::Image::default());
@@ -562,6 +586,7 @@ fn start_connection(
     remember: bool,
     events: &mpsc::Sender<(u64, Event)>,
 ) -> Result<()> {
+    #[cfg(windows)]
     if state.updater.installing {
         return Err(Error::Update(
             "Finish the application update before connecting".into(),
@@ -584,7 +609,10 @@ fn start_connection(
     let reconnect_credentials = credentials.clone();
     state.generation += 1;
     state.frames = Arc::new(Mutex::new(None));
-    state.gpu_frame = None;
+    #[cfg(windows)]
+    {
+        state.gpu_frame = None;
+    }
     app.set_remote_cursor_ready(false);
     app.set_remote_cursor_hidden(false);
     state.monitor = Monitor::new(Instant::now());
@@ -805,7 +833,7 @@ fn tick_reconnect(
     Ok(())
 }
 
-fn paste_windows(app: &App, state: &mut State, explicit: bool) -> Result<()> {
+fn paste_local(app: &App, state: &mut State, explicit: bool) -> Result<()> {
     let owner = window_handle(app)?;
     let session = state
         .session
@@ -822,6 +850,9 @@ fn paste_windows(app: &App, state: &mut State, explicit: bool) -> Result<()> {
     if let Some((sequence, content)) = clipboard {
         session.send_clipboard_content(content)?;
         state.clipboard.sent(sequence);
+        app.set_clipboard_status("Local → Mac · Sending clipboard…".into());
+    } else {
+        app.set_clipboard_status("Pasting on Mac · No new local data sent".into());
     }
     Ok(())
 }
@@ -845,20 +876,48 @@ fn tick_clipboard(app: &App, state: &mut State) -> Result<()> {
         return Ok(());
     }
     if let Some(content) = session.take_clipboard()? {
-        state.pending_clipboard = Some((native::sequence(), content));
+        state.pending_clipboard = Some((native::revision()?, content));
+        app.set_clipboard_status(
+            "Mac → Local · Waiting for the remote desktop to have focus".into(),
+        );
     }
-    let owner = window_handle(app)?;
-    let active = native::foreground(owner) && app.get_canvas_focused();
-    let explicit_copy = hevc
-        && state.clipboard_copy_until.is_some_and(|(until, sequence)| {
-            Instant::now() < until && sequence == native::sequence()
-        });
-    if app.get_modal_open() || (!active && !explicit_copy) {
+    let now = Instant::now();
+    if state
+        .clipboard_copy_until
+        .is_some_and(|(until, _)| now >= until)
+    {
+        state.clipboard_copy_until = None;
+        if state.pending_clipboard.is_none() {
+            app.set_clipboard_status("Mac → Local · No new clipboard data received".into());
+        }
+    }
+    if state.pending_clipboard.is_none() || app.get_modal_open() {
         return Ok(());
     }
-    if let Some((sequence, content)) = state.pending_clipboard.take() {
-        state.clipboard_copy_until = None;
-        if sequence != native::sequence() {
+
+    let owner = window_handle(app)?;
+    #[cfg(windows)]
+    let foreground = native::foreground(owner);
+    #[cfg(unix)]
+    let foreground = app
+        .window()
+        .with_winit_window(|window| window.has_focus())
+        .unwrap_or(false);
+    let active = foreground && app.get_canvas_focused();
+    if !active && state.clipboard_copy_until.is_none() {
+        return Ok(());
+    }
+
+    if let Some((revision, content)) = state.pending_clipboard.take() {
+        let copy_started = state
+            .clipboard_copy_until
+            .take()
+            .map(|(_, revision)| revision);
+        let current = native::revision()?;
+        if revision != current || copy_started.is_some_and(|start| start != current) {
+            app.set_clipboard_status(
+                "Mac → Local · Skipped because the local clipboard changed".into(),
+            );
             session.scope().event(
                 "clipboard.superseded",
                 Level::Info,
@@ -866,6 +925,14 @@ fn tick_clipboard(app: &App, state: &mut State) -> Result<()> {
             )?;
         } else {
             state.clipboard.receive_content(owner, &content)?;
+            app.set_clipboard_status(
+                format!(
+                    "Mac → Local · {} copied ({})",
+                    content.format_label(),
+                    if hevc { "Screen Sharing" } else { "VNC" },
+                )
+                .into(),
+            );
             session.scope().event(
                 "clipboard.applied",
                 Level::Info,
@@ -1020,6 +1087,7 @@ fn guide(app: &App, size: Option<Extent>) {
     app.set_codec_guide(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
+#[cfg(windows)]
 fn window_handle(app: &App) -> Result<isize> {
     let provider = app.window().window_handle();
     let handle = provider
@@ -1031,6 +1099,13 @@ fn window_handle(app: &App) -> Result<isize> {
     }
 }
 
+#[cfg(unix)]
+fn window_handle(_: &App) -> Result<isize> {
+    // The portable clipboard and manual credential flow need no native window handle.
+    Ok(0)
+}
+
+#[cfg(windows)]
 fn begin_explorer_drag(app: &App, state: &mut State) -> Result<Option<NativeDrag>> {
     if state.remote_drag_name.is_none()
         || state.buttons != 1
@@ -1060,6 +1135,7 @@ fn begin_explorer_drag(app: &App, state: &mut State) -> Result<Option<NativeDrag
     Ok(Some(drag))
 }
 
+#[cfg(windows)]
 fn drop_windows_file(app: &App, state: &State, path: &std::path::Path) -> Result<()> {
     use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
 
@@ -1139,12 +1215,14 @@ fn tick_audio(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn release_notes(release: &updates::Release) -> slint::StyledText {
     slint::StyledText::from_markdown(&updates::notes_markdown(&release.notes)).unwrap_or_else(
         |_| slint::StyledText::from_plain_text(&updates::notes_text(&release.notes)),
     )
 }
 
+#[cfg(windows)]
 fn tick_updates(app: &App, state: &Rc<RefCell<State>>) -> Result<()> {
     loop {
         let event = state.borrow().updater.event()?;
@@ -1292,9 +1370,10 @@ fn keysym(text: &str) -> Option<u32> {
 pub fn run(
     data_directory: Option<PathBuf>,
     preview_theme: Option<bool>,
-    preview_update: bool,
+    #[cfg_attr(unix, allow(unused_variables))] preview_update: bool,
     audit: Scope,
 ) -> Result<()> {
+    #[cfg(windows)]
     let restart_data_directory = data_directory.clone();
     let directory = match data_directory {
         Some(directory) => directory,
@@ -1315,6 +1394,7 @@ pub fn run(
     app.set_clipboard_shared(settings.clipboard_for(settings.streaming.encoding.is_hevc()));
     app.set_audio_muted(settings.audio.muted);
     app.set_audio_volume(f32::from(settings.audio.volume));
+    #[cfg(windows)]
     match maccanvas::audio::codec_available() {
         Ok(path) => app.set_audio_codec_missing(path.is_none()),
         Err(error) => {
@@ -1331,23 +1411,30 @@ pub fn run(
     app.set_build_compiler(maccanvas::RUSTC.into());
     app.set_author_name(maccanvas::AUTHOR.into());
     app.set_log_path(audit.audit().path().to_string_lossy().as_ref().into());
-    if let Err(error) = updates::maintain_shortcuts(&audit) {
-        notify(
-            &app,
-            format!("Could not refresh application shortcuts. {error}"),
-        );
-    }
-    let mut updater = Updater::new();
-    #[cfg(debug_assertions)]
-    if preview_update {
-        updater.preview_available()?;
-    }
-    if preview_theme.is_none() && !(cfg!(debug_assertions) && preview_update) {
-        updater.check(&audit)?;
-    } else {
-        app.set_update_status("Checks for updates on every launch.".into());
-    }
-    app.set_update_checking(updater.checking);
+    #[cfg(windows)]
+    let updater = {
+        if let Err(error) = updates::maintain_shortcuts(&audit) {
+            notify(
+                &app,
+                format!("Could not refresh application shortcuts. {error}"),
+            );
+        }
+        let mut updater = Updater::new();
+        #[cfg(debug_assertions)]
+        if preview_update {
+            updater.preview_available()?;
+        }
+        if preview_theme.is_none() && !(cfg!(debug_assertions) && preview_update) {
+            updater.check(&audit)?;
+        } else {
+            app.set_update_status("Checks for updates on every launch.".into());
+        }
+        app.set_update_checking(updater.checking);
+        updater
+    };
+    app.set_windows_features(cfg!(windows));
+    app.set_local_platform(if cfg!(windows) { "Windows" } else { "Local" }.into());
+
     app.set_traffic(ModelRc::from(Rc::new(VecModel::from(
         vec![TrafficBar::default(); telemetry::HISTORY],
     ))));
@@ -1358,6 +1445,7 @@ pub fn run(
     let state = Rc::new(RefCell::new(State {
         settings,
         path,
+        #[cfg(windows)]
         restart_data_directory,
         selected: None,
         session: None,
@@ -1379,6 +1467,7 @@ pub fn run(
         generation: 0,
         frames: Arc::new(Mutex::new(None)),
         frame: None,
+        #[cfg(windows)]
         gpu_frame: None,
         gpu_renderer: false,
         source_size: None,
@@ -1398,19 +1487,22 @@ pub fn run(
         frame_number: 0,
         last_displayed_frame: 0,
         theme_checked: Instant::now(),
+        #[cfg(windows)]
         updater,
     }));
-    let render_state = state.clone();
-    let render_app = app.as_weak();
-    let mut shared_gpu: Option<maccanvas::render::gpu::interop::Interop> = None;
-    let readback_requested = !maccanvas::render::gpu::direct_sharing_enabled();
-    let mut sharing_failed = readback_requested;
-    let mut sharing_reported = false;
-    let mut fallback_image: Option<(Arc<maccanvas::render::gpu::nvdec::Frame>, slint::Image)> =
-        None;
-    let mut presented = None;
-    let mut render_generation = 0;
-    let _ = app.window().set_rendering_notifier(move |phase, api| {
+    #[cfg(windows)]
+    {
+        let render_state = state.clone();
+        let render_app = app.as_weak();
+        let mut shared_gpu: Option<maccanvas::render::gpu::interop::Interop> = None;
+        let readback_requested = !maccanvas::render::gpu::direct_sharing_enabled();
+        let mut sharing_failed = readback_requested;
+        let mut sharing_reported = false;
+        let mut fallback_image: Option<(Arc<maccanvas::render::gpu::nvdec::Frame>, slint::Image)> =
+            None;
+        let mut presented = None;
+        let mut render_generation = 0;
+        let _ = app.window().set_rendering_notifier(move |phase, api| {
         let Some(app) = render_app.upgrade() else { return };
         match phase {
             slint::RenderingState::RenderingSetup => {
@@ -1509,6 +1601,7 @@ pub fn run(
             _ => (),
         }
     });
+    }
     model(&app, &state.borrow());
     let frame_state = state.clone();
     let frame_app = app.as_weak();
@@ -1558,26 +1651,31 @@ pub fn run(
             Err(error) => notify(&app, error),
         }
     });
-    let weak = app.as_weak();
-    let check_state = state.clone();
-    app.on_check_updates(move || {
-        let Some(app) = weak.upgrade() else { return };
-        let mut state = check_state.borrow_mut();
-        if state.updater.release.is_some() && !state.updater.checking && !state.updater.installing {
-            app.set_update_banner(true);
-            return;
-        }
-        let audit = state.audit.clone();
-        if let Err(error) = state.updater.check(&audit) {
-            notify(&app, error);
-            return;
-        }
-        app.set_update_checking(state.updater.checking);
-        app.set_update_status("Checking the latest official release...".into());
-    });
-    let weak = app.as_weak();
-    let update_state = state.clone();
-    app.on_install_update(move || {
+    #[cfg(windows)]
+    {
+        let weak = app.as_weak();
+        let check_state = state.clone();
+        app.on_check_updates(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut state = check_state.borrow_mut();
+            if state.updater.release.is_some()
+                && !state.updater.checking
+                && !state.updater.installing
+            {
+                app.set_update_banner(true);
+                return;
+            }
+            let audit = state.audit.clone();
+            if let Err(error) = state.updater.check(&audit) {
+                notify(&app, error);
+                return;
+            }
+            app.set_update_checking(state.updater.checking);
+            app.set_update_status("Checking the latest official release...".into());
+        });
+        let weak = app.as_weak();
+        let update_state = state.clone();
+        app.on_install_update(move || {
         let Some(app) = weak.upgrade() else { return };
         let result = (|| -> Result<()> {
             let mut state = update_state.borrow_mut();
@@ -1602,6 +1700,7 @@ pub fn run(
             }
         }
     });
+    }
     let weak = app.as_weak();
     app.on_dismiss_update(move || {
         if let Some(app) = weak.upgrade() {
@@ -1664,6 +1763,14 @@ pub fn run(
                 state.pending_clipboard = None;
                 state.clipboard_copy_until = None;
                 state.clipboard = native::Watcher::default();
+                app.set_clipboard_status(
+                    if enabled {
+                        "Sharing on · Waiting for clipboard activity"
+                    } else {
+                        "Sharing off"
+                    }
+                    .into(),
+                );
                 state.persist()
             })();
             if let Err(error) = result {
@@ -1677,7 +1784,7 @@ pub fn run(
         if let Some(app) = weak.upgrade() {
             let result = (|| -> Result<()> {
                 let mut state = paste_state.borrow_mut();
-                paste_windows(&app, &mut state, true)?;
+                paste_local(&app, &mut state, true)?;
                 state.release()?;
                 for command in [
                     Command::Key {
@@ -1704,18 +1811,24 @@ pub fn run(
                 Ok(())
             })();
             if let Err(error) = result {
+                app.set_clipboard_status(format!("Local → Mac · {error}").into());
                 notify(&app, error);
             }
         }
     });
-    let close_state = state.clone();
-    app.window().on_close_requested(move || {
-        if close_state.borrow().updater.installing || close_state.borrow().audio_install.is_some() {
-            slint::CloseRequestResponse::KeepWindowShown
-        } else {
-            slint::CloseRequestResponse::HideWindow
-        }
-    });
+    #[cfg(windows)]
+    {
+        let close_state = state.clone();
+        app.window().on_close_requested(move || {
+            if close_state.borrow().updater.installing
+                || close_state.borrow().audio_install.is_some()
+            {
+                slint::CloseRequestResponse::KeepWindowShown
+            } else {
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
+    }
     let weak = app.as_weak();
     let disconnect_state = state.clone();
     app.on_disconnect_requested(move || {
@@ -1906,11 +2019,23 @@ pub fn run(
     let weak = app.as_weak();
     let drop_state = state.clone();
     app.window().on_winit_window_event(move |_, event| {
-        if let WindowEvent::DroppedFile(path) = event
-            && let Some(app) = weak.upgrade()
-            && let Err(error) = drop_windows_file(&app, &drop_state.borrow(), path)
-        {
-            notify(&app, error);
+        let Some(app) = weak.upgrade() else {
+            return EventResult::Propagate;
+        };
+        match event {
+            WindowEvent::HoveredFile(_) if app.get_files_open() => app.set_files_drop_hover(true),
+            WindowEvent::HoveredFileCancelled => app.set_files_drop_hover(false),
+            WindowEvent::DroppedFile(path) if app.get_files_open() => {
+                app.set_files_drop_hover(false);
+                files_ui::drop_file(&app, &mut drop_state.borrow_mut(), path);
+            }
+            #[cfg(windows)]
+            WindowEvent::DroppedFile(path) => {
+                if let Err(error) = drop_windows_file(&app, &drop_state.borrow(), path) {
+                    notify(&app, error);
+                }
+            }
+            _ => {}
         }
         EventResult::Propagate
     });
@@ -2004,12 +2129,21 @@ pub fn run(
                 && !event.modifiers.alt
             {
                 match event.text.as_str() {
-                    "v" | "V" => paste_windows(&app, &mut state, false)?,
+                    "v" | "V" => {
+                        if let Err(error) = paste_local(&app, &mut state, false) {
+                            app.set_clipboard_status(format!("Local → Mac · {error}").into());
+                            return Err(error);
+                        }
+                    }
                     "c" | "C" | "x" | "X"
                         if state.session.as_ref().is_some_and(Session::uses_hevc) =>
                     {
-                        state.clipboard_copy_until =
-                            Some((Instant::now() + Duration::from_secs(2), native::sequence()));
+                        state.clipboard_copy_until = native::revision()
+                            .ok()
+                            .map(|revision| (Instant::now() + Duration::from_secs(2), revision));
+                        app.set_clipboard_status(
+                            "Mac → Local · Waiting for the Mac to copy…".into(),
+                        );
                     }
                     _ => (),
                 }
@@ -2091,44 +2225,47 @@ pub fn run(
             notify(&app, error);
         }
     });
-    let weak = app.as_weak();
-    let install_audio_state = state.clone();
-    app.on_audio_install(move || {
-        let Some(app) = weak.upgrade() else { return };
-        let result = (|| -> Result<()> {
-            let mut state = install_audio_state.borrow_mut();
-            if state.audio_install.is_some() || state.updater.installing {
-                return Err(Error::Configuration(
-                    "Wait for the current installation to finish".into(),
-                ));
+    #[cfg(windows)]
+    {
+        let weak = app.as_weak();
+        let install_audio_state = state.clone();
+        app.on_audio_install(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let result = (|| -> Result<()> {
+                let mut state = install_audio_state.borrow_mut();
+                if state.audio_install.is_some() || state.updater.installing {
+                    return Err(Error::Configuration(
+                        "Wait for the current installation to finish".into(),
+                    ));
+                }
+                let scope = state.audit.clone();
+                scope.critical(
+                    "component.audio.install.requested",
+                    Level::Info,
+                    json!({
+                        "artifact.hash.sha256":audio_codec_tool::SHA256,
+                        "artifact.size":audio_codec_tool::size(),
+                    }),
+                )?;
+                let (sender, receiver) = mpsc::channel();
+                let _worker = std::thread::Builder::new()
+                    .name("maccanvas-audio-install".into())
+                    .spawn(move || {
+                        let result = maccanvas::audio::install_codec(&scope);
+                        if sender.send(result).is_err() {
+                            eprintln!("MacCanvas audio installer window closed");
+                        }
+                    })?;
+                state.audio_install = Some(receiver);
+                app.set_audio_installing(true);
+                app.set_audio_status("Downloading and verifying the audio codec...".into());
+                Ok(())
+            })();
+            if let Err(error) = result {
+                notify(&app, error);
             }
-            let scope = state.audit.clone();
-            scope.critical(
-                "component.audio.install.requested",
-                Level::Info,
-                json!({
-                    "artifact.hash.sha256":audio_codec_tool::SHA256,
-                    "artifact.size":audio_codec_tool::size(),
-                }),
-            )?;
-            let (sender, receiver) = mpsc::channel();
-            let _worker = std::thread::Builder::new()
-                .name("maccanvas-audio-install".into())
-                .spawn(move || {
-                    let result = maccanvas::audio::install_codec(&scope);
-                    if sender.send(result).is_err() {
-                        eprintln!("MacCanvas audio installer window closed");
-                    }
-                })?;
-            state.audio_install = Some(receiver);
-            app.set_audio_installing(true);
-            app.set_audio_status("Downloading and verifying the audio codec...".into());
-            Ok(())
-        })();
-        if let Err(error) = result {
-            notify(&app, error);
-        }
-    });
+        });
+    }
     let weak = app.as_weak();
     let retry_audio_state = state.clone();
     app.on_audio_retry(move || {
@@ -2155,6 +2292,7 @@ pub fn run(
         Duration::from_millis(16),
         move || {
             let Some(app) = weak.upgrade() else { return };
+            #[cfg(windows)]
             if let Err(error) = tick_updates(&app, &timer_state) {
                 app.set_update_status(error.to_string().into());
                 app.set_update_banner(true);
@@ -2212,8 +2350,8 @@ pub fn run(
                         app.set_status(
                             format!("Connected to {} ({server_name})", profile.name).into(),
                         );
-                        app.set_has_saved(profile.has_saved_credentials);
-                        app.set_use_saved(profile.has_saved_credentials);
+                        app.set_has_saved(cfg!(windows) && profile.has_saved_credentials);
+                        app.set_use_saved(cfg!(windows) && profile.has_saved_credentials);
                         model(&app, &timer_state.borrow());
                         if let Err(error) = saved {
                             notify(&app, error);
@@ -2232,6 +2370,12 @@ pub fn run(
                         }
                     }
                     Event::Warning(message) => notify(&app, message),
+                    Event::ClipboardStatus(message) => {
+                        if app.get_clipboard_shared() {
+                            app.set_clipboard_status(message.into());
+                        }
+                    }
+
                     Event::FileTransfer(message) => app.set_status(message.into()),
                     Event::RemoteFileDrag(name) => {
                         let mut state = timer_state.borrow_mut();
@@ -2259,6 +2403,7 @@ pub fn run(
                             }
                         }
                     }
+                    #[cfg(windows)]
                     Event::Audio(status) => {
                         let missing = matches!(status, maccanvas::audio::Status::CodecMissing(_));
                         app.set_audio_codec_missing(missing);
@@ -2309,9 +2454,14 @@ pub fn run(
                     }
                 }
                 tick_reconnect(&app, &timer_state, &events)?;
-                tick_clipboard(&app, &mut timer_state.borrow_mut())?;
+                if let Err(error) = tick_clipboard(&app, &mut timer_state.borrow_mut()) {
+                    app.set_clipboard_status(format!("Mac → Local · {error}").into());
+                    notify(&app, error);
+                }
                 files_ui::tick(&app,&mut timer_state.borrow_mut())?;
                 tick_video(&app, &timer_state)?;
+                #[cfg(windows)]
+                {
                 let explorer_drag = begin_explorer_drag(&app, &mut timer_state.borrow_mut())?;
                 if let Some(drag) = explorer_drag {
                     let weak = app.as_weak();
@@ -2324,6 +2474,7 @@ pub fn run(
                             notify(&app, format!("Windows could not complete the file drag. {error}"));
                         }
                     });
+                }
                 }
                 if app.get_connected() {
                     let mut state = timer_state.borrow_mut();

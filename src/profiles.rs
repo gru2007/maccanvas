@@ -17,7 +17,7 @@ pub fn default_directory() -> Result<PathBuf> {
     dirs::data_local_dir()
         .map(|directory| directory.join("MacCanvas"))
         .ok_or_else(|| {
-            Error::Configuration("Windows did not return a local app-data folder".into())
+            Error::Configuration("No local application data directory is available".into())
         })
 }
 

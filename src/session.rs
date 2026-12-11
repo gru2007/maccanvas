@@ -46,8 +46,10 @@ pub enum Event {
         credentials_saved: bool,
     },
     Warning(String),
+    ClipboardStatus(String),
     FileTransfer(String),
     RemoteFileDrag(Option<String>),
+    #[cfg(windows)]
     Audio(crate::audio::Status),
     Cursor {
         update: crate::apple_hps::cursor::Update,
@@ -74,6 +76,7 @@ pub struct Request {
 struct Control {
     cancelled: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
+    #[cfg(windows)]
     gpu_frame: Mutex<Option<Arc<crate::render::gpu::nvdec::Frame>>>,
     frame_notifier: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     clipboard_enabled: AtomicBool,
@@ -87,6 +90,7 @@ impl Control {
         Self {
             cancelled: AtomicBool::new(false),
             socket: Mutex::new(None),
+            #[cfg(windows)]
             gpu_frame: Mutex::new(None),
             frame_notifier: Mutex::new(None),
             clipboard_enabled: AtomicBool::new(clipboard),
@@ -158,6 +162,7 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(windows)]
     pub fn take_gpu_frame(&self) -> Result<Option<Arc<crate::render::gpu::nvdec::Frame>>> {
         Ok(self
             .control
@@ -634,9 +639,20 @@ fn run(
                 Notice::Received { bytes, encoding, accepted } => writer_audit.event("clipboard.received", Level::Info, json!({
                     "clipboard.direction":"mac_to_windows", "clipboard.encoding":encoding, "clipboard.wire_bytes":bytes, "clipboard.accepted":accepted,
                 }))?,
-                Notice::Sent { bytes, encoding, announced } => writer_audit.event(if announced { "clipboard.announced" } else { "clipboard.sent" }, Level::Info, json!({
-                    "clipboard.direction":"windows_to_mac", "clipboard.encoding":encoding, "clipboard.text_bytes":bytes,
-                }))?,
+                Notice::Sent { bytes, encoding, announced } => {
+                    writer_audit.event(if announced { "clipboard.announced" } else { "clipboard.sent" }, Level::Info, json!({
+                        "clipboard.direction":"windows_to_mac", "clipboard.encoding":encoding, "clipboard.text_bytes":bytes,
+                    }))?;
+                    let status = if announced {
+                        "Local → Mac · Text available on request (VNC)"
+                    } else {
+                        "Local → Mac · Text sent (VNC)"
+                    };
+                    if writer_control.clipboard_enabled.load(Ordering::Acquire) {
+                        writer_events.send((generation, Event::ClipboardStatus(status.into())))
+                            .map_err(|_| Error::Protocol("Connection window closed".into()))?;
+                    }
+                }
                 Notice::Ignored { bytes, reason } => writer_audit.event("clipboard.ignored", Level::Info, json!({
                     "clipboard.wire_bytes":bytes, "clipboard.reason":reason,
                 }))?,

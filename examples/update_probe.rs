@@ -1,3 +1,4 @@
+#[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = std::env::args_os()
         .nth(1)
@@ -20,4 +21,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         self_replace::self_replace(std::path::PathBuf::from(argument))?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn main() {
+    eprintln!("The in-app updater is available on Windows.");
 }

@@ -777,7 +777,12 @@ fn a_changed_host_key_is_blocked_before_authentication_and_saved_logins_require_
     let client = fixture.client(&audit, Some(fixture.key.clone()), true);
     wait(&client, |event| match event {
         Event::Failed(error) => {
-            assert!(error.contains("Windows Hello"));
+            let expected = if cfg!(windows) {
+                "Windows Hello"
+            } else {
+                "Enter your Mac login manually"
+            };
+            assert!(error.contains(expected));
             true
         }
         _ => false,

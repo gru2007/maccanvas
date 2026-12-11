@@ -2,7 +2,7 @@
 
 # MacCanvas
 
-A lightweight Windows viewer for macOS Screen Sharing.
+A lightweight viewer for macOS Screen Sharing on Windows, Linux, and macOS.
 One portable viewer. No extra DLLs or subscription.
 
 <picture>
@@ -259,11 +259,42 @@ The managed application and its Desktop and Start-menu shortcuts are removed. Pr
 preserved; delete saved Macs in the app first to remove their logins.
 For a portable copy, delete the executable.
 
+## Linux and macOS builds
+
+GitHub Actions builds Linux x64 and macOS for Apple Silicon and Intel. Download
+an artifact from **Desktop checks** or the matching archive from this repository's
+**Releases**. On Linux, extract the archive and run `./MacCanvas/maccanvas`.
+On macOS, extract the ZIP to get `MacCanvas.app`. GitHub-built macOS apps are
+ad-hoc signed and are not notarized. The macOS deployment target is 12.0.
+
+Both platforms support Standard VNC, software HEVC decoding, SFTP and clipboard
+sharing for text and images. Windows provides the platform-specific GPU decoder,
+Mac audio playback, rich-text clipboard, Windows Hello-backed password storage,
+in-app updates and direct file dragging between the remote desktop and Explorer.
+On Linux, file choosers use the desktop's XDG portal or Zenity, and the clipboard
+uses X11 or a Wayland compositor with a supported data-control protocol.
+File drops on Linux use X11 or XWayland. In a native Wayland session, use
+**Send a file…** to upload.
+
+To build from source on Ubuntu 24.04 or macOS, install Rust with rustup and a
+C++ compiler (Xcode Command Line Tools on macOS). On Ubuntu, install the build
+libraries:
+
+```sh
+sudo apt-get install pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev
+```
+
+```sh
+cargo test --locked --all-targets
+cargo build --release --locked
+```
+
 ## Build and credits
 
 Install rustup, Visual Studio C++ Build Tools, and CMake 3.15+, then:
 
 ```powershell
+$env:CARGO_BUILD_TARGET = "x86_64-pc-windows-msvc"
 cargo test --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo build --release --locked
